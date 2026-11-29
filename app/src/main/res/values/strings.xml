@@ -200,7 +200,6 @@
     <string name="source_lrclib" translatable="false">LRCLIB</string>
     <string name="source_kugou" translatable="false">Kugou</string>
     <string name="source_qq_music" translatable="false">QQ Music</string>
-    <string name="source_netease" translatable="false">NetEase Cloud Music</string>
     <string name="source_lyrics_ovh" translatable="false">lyrics.ovh</string>
     <string name="source_external_only">Player / External module</string>
     <string name="auto_translate_vi">Auto-translate lyrics</string>

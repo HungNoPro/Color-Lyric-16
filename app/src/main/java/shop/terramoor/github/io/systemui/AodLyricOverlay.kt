@@ -257,9 +257,6 @@ internal class AodLyricOverlay(
                 maxLines = 3
                 ellipsize = TextUtils.TruncateAt.END
                 setLineSpacing(0f, 1.15f)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
-                }
             }
             val translation = TextView(context).apply {
                 gravity = Gravity.START
@@ -270,9 +267,6 @@ internal class AodLyricOverlay(
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 setLineSpacing(0f, 1.12f)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
-                }
                 visibility = View.GONE
             }
             val next = TextView(context).apply {
@@ -284,15 +278,12 @@ internal class AodLyricOverlay(
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 setLineSpacing(0f, 1.1f)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
-                }
                 visibility = View.GONE
             }
             val col = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.TOP or Gravity.START
-                val sidePad = (2f * density).roundToInt()
+                val sidePad = (6f * density).roundToInt()
                 setPadding(sidePad, 0, sidePad, 0)
                 addView(
                     main,
@@ -639,11 +630,11 @@ internal class AodLyricOverlay(
         val colPad = slot.column.paddingLeft + slot.column.paddingRight
         val availW = ((vp?.width ?: 0) - (vp?.paddingLeft ?: 0) - (vp?.paddingRight ?: 0) - colPad).takeIf { it > 0 }
             ?: (host.width - (12f * host.resources.displayMetrics.density).toInt()).coerceAtLeast(1)
-        val mainW = if (cleanMain != null) slot.mainTv.paint.measureText(cleanMain) else 0f
-        val trW = if (cleanTranslation != null) slot.translationTv.paint.measureText(cleanTranslation) else 0f
-        val nextW = if (cleanNext != null) slot.nextTv.paint.measureText(cleanNext) else 0f
+        val mainW = if (cleanMain != null) android.text.Layout.getDesiredWidth(cleanMain, slot.mainTv.paint) else 0f
+        val trW = if (cleanTranslation != null) android.text.Layout.getDesiredWidth(cleanTranslation, slot.translationTv.paint) else 0f
+        val nextW = if (cleanNext != null) android.text.Layout.getDesiredWidth(cleanNext, slot.nextTv.paint) else 0f
         val maxLineW = maxOf(mainW, trW, nextW)
-        val safeLimit = availW * 0.90f
+        val safeLimit = availW * 0.82f
         val targetTx = if (maxLineW in 1f..safeLimit) ((availW - maxLineW) * 0.5f) else 0f
         if (slot.column.translationX != targetTx) slot.column.translationX = targetTx
     }

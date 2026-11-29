@@ -317,10 +317,10 @@ internal class LockscreenLyricOverlay {
             ?: host?.let { it.width - (32f * it.resources.displayMetrics.density).roundToInt() }
             ?: return
         if (availW <= 0) return
-        val mainW = main?.let { slot.mainTv.paint.measureText(it) } ?: 0f
-        val subW = sub?.let { slot.subTv.paint.measureText(it) } ?: 0f
+        val mainW = main?.let { android.text.Layout.getDesiredWidth(it, slot.mainTv.paint) } ?: 0f
+        val subW = sub?.let { android.text.Layout.getDesiredWidth(it, slot.subTv.paint) } ?: 0f
         val maxLineW = maxOf(mainW, subW)
-        val safeLimit = availW * 0.90f
+        val safeLimit = availW * 0.82f
         val targetTx = if (maxLineW in 1f..safeLimit) ((availW - maxLineW) * 0.5f) else 0f
         if (col.translationX != targetTx) col.translationX = targetTx
     }
@@ -446,9 +446,6 @@ internal class LockscreenLyricOverlay {
                     ellipsize = TextUtils.TruncateAt.END
                     includeFontPadding = false
                     setLineSpacing(1.5f * density, 1f)
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
-                    }
                     setShadowLayer(2f * density, 0f, 1f * density, Color.argb(95, 0, 0, 0))
                 }
                 val subTv = TextView(ctx).apply {

@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -22,16 +23,29 @@ import kotlin.math.abs
 internal object OnlineLyricFetcher {
     private const val TAG = "TerraMoorOnline"
     private const val CONNECT_TIMEOUT_MS = 3500
-    private const val READ_TIMEOUT_MS = 4500
-    private const val PARALLEL_BUDGET_MS = 3800L
+    private const val READ_TIMEOUT_MS = 5000
+    private const val INITIAL_BUDGET_MS = 2200L
+    private const val MAX_WAIT_MS = 6000L
+    private const val UPGRADE_WAIT_MS = 6500L
+    private const val MAX_DURATION_DIFF_MS = 6_000L
     private const val USER_AGENT = "ColorLyric-COS16/1.9 (Android)"
     private val KRC_KEY = intArrayOf(64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105)
     private val fetchPool = Executors.newCachedThreadPool()
+
+    private data class PendingUpgrade(
+        val cacheKey: String,
+        val futures: List<Pair<String, Future<FetchedPayload?>>>,
+        val createdAtMs: Long = System.currentTimeMillis(),
+    )
+
+    private val pendingUpgrades = ConcurrentHashMap<String, PendingUpgrade>()
 
     data class FetchedPayload(
         val source: String,
         val payloadJson: String,
         val isTrueWordSync: Boolean = false,
+        val durationDiffMs: Long = 0L,
+        val upgradeKey: String? = null,
     )
 
     data class CacheStats(
@@ -49,7 +63,7 @@ internal object OnlineLyricFetcher {
         val cleanTitle = sanitizeTrackTitle(rawTitle)
         if (cleanTitle.isEmpty()) return null
         val rawArtist = artist?.trim().orEmpty()
-        val cacheKey = sha256("lyrics_v5|$sourceMode|$cleanTitle|$rawArtist|${durationMs / 1000}")
+        val cacheKey = sha256("lyrics_v8|$sourceMode|$cleanTitle|$rawArtist|${durationMs / 1000}")
         if (!forceRefresh) {
             readCache(context, cacheKey)?.let { cached ->
                 val obj = try { JSONObject(cached) } catch (_: Exception) { null }
@@ -59,7 +73,7 @@ internal object OnlineLyricFetcher {
                         obj.optBoolean("trueWordSync", false)
                     } else {
                         val low = src.lowercase(Locale.ROOT)
-                        low == "apple-music" || low == "better-lyrics" || low == "kugou-krc" || low == "netease-yrc" || low.startsWith("lyricsplus")
+                        low == "apple-music" || low == "better-lyrics" || low == "kugou-krc" || low.startsWith("lyricsplus")
                     }
                     return FetchedPayload(src, obj.getString("payload"), isTrueWordSync = trueWord)
                 }
@@ -67,30 +81,86 @@ internal object OnlineLyricFetcher {
         }
 
         val fetched = if (sourceMode == "AUTO") {
-            fetchParallelAuto(rawTitle, cleanTitle, rawArtist, durationMs)
+            fetchParallelAuto(rawTitle, cleanTitle, rawArtist, durationMs, cacheKey)
         } else {
-            val wordSyncFirst = listOf<Pair<String, () -> FetchedPayload?>>(
+            val providersByKey = mapOf<String, () -> FetchedPayload?>(
                 "APPLE_MUSIC" to { tryAppleMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "BETTER_LYRICS" to { tryBetterLyrics(rawTitle, cleanTitle, rawArtist, durationMs) },
-                "NETEASE" to { tryNetease(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "KUGOU" to { tryKugou(rawTitle, cleanTitle, rawArtist, durationMs) },
-                "QQ_MUSIC" to { tryQqMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "LRCLIB" to { tryLrclib(rawTitle, cleanTitle, rawArtist, durationMs) },
+                "QQ_MUSIC" to { tryQqMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "LYRICS_OVH" to { tryLyricsOvh(rawTitle, cleanTitle, rawArtist, durationMs) },
             )
-            val preferred = wordSyncFirst.filter { it.first == sourceMode }
-            val fallback = wordSyncFirst.filter { it.first != sourceMode }
-            (preferred + fallback).firstNotNullOfOrNull { it.second() }
+            val orderedKeys = (listOf(sourceMode) + DEFAULT_ORDER_KEYS).distinct()
+            orderedKeys.firstNotNullOfOrNull { key -> providersByKey[key]?.invoke() }
         }
 
         if (fetched != null) {
-            val wrap = JSONObject()
-                .put("source", fetched.source)
-                .put("trueWordSync", fetched.isTrueWordSync)
-                .put("payload", fetched.payloadJson)
-            writeCache(context, cacheKey, wrap.toString())
+            saveFetchedToCache(context, cacheKey, fetched)
         }
         return fetched
+    }
+
+    private fun saveFetchedToCache(context: Context, cacheKey: String, fetched: FetchedPayload) {
+        val wrap = JSONObject()
+            .put("source", fetched.source)
+            .put("trueWordSync", fetched.isTrueWordSync)
+            .put("payload", fetched.payloadJson)
+        writeCache(context, cacheKey, wrap.toString())
+    }
+
+    /**
+     * Stage 2 of progressive AUTO fetch: awaits already-running word-by-word providers for [upgradeKey]
+     * without making duplicate HTTP requests, upgrades the cache, and returns the best WBW payload.
+     */
+    fun awaitWbwUpgrade(context: Context, upgradeKey: String): FetchedPayload? {
+        val pending = pendingUpgrades.remove(upgradeKey) ?: return null
+        val futures = pending.futures
+        val results = arrayOfNulls<FetchedPayload>(futures.size)
+        val done = BooleanArray(futures.size)
+        val deadline = System.currentTimeMillis() + UPGRADE_WAIT_MS
+        try {
+            while (true) {
+                var allDone = true
+                for (i in futures.indices) {
+                    if (!done[i] && futures[i].second.isDone) {
+                        done[i] = true
+                        results[i] = runCatching { futures[i].second.get() }.getOrNull()
+                    }
+                    if (!done[i]) allDone = false
+                }
+                // Return as soon as the highest-priority undecided prefix has a duration-matched WBW hit
+                for (i in futures.indices) {
+                    if (!done[i]) break
+                    val r = results[i]
+                    if (r != null && r.isTrueWordSync && r.durationDiffMs <= MAX_DURATION_DIFF_MS) {
+                        saveFetchedToCache(context, pending.cacheKey, r)
+                        return r
+                    }
+                }
+                if (allDone || System.currentTimeMillis() >= deadline) break
+                try {
+                    Thread.sleep(40L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        } finally {
+            futures.forEach { (_, f) -> if (!f.isDone) f.cancel(true) }
+        }
+        val bestWbw = results.withIndex()
+            .mapNotNull { (idx, res) -> res?.takeIf { it.isTrueWordSync }?.let { idx to it } }
+            .minWithOrNull(
+                compareBy<Pair<Int, FetchedPayload>>(
+                    { it.second.durationDiffMs > MAX_DURATION_DIFF_MS },
+                    { it.first },
+                    { it.second.durationDiffMs },
+                ),
+            )?.second
+        if (bestWbw != null) {
+            saveFetchedToCache(context, pending.cacheKey, bestWbw)
+        }
+        return bestWbw
     }
 
     fun cacheStats(context: Context): CacheStats {
@@ -199,63 +269,130 @@ internal object OnlineLyricFetcher {
      * LyricsLibrary) and returns immediately as soon as the highest-priority true word-sync answer
      * arrives, falling back to the best synced line result within [PARALLEL_BUDGET_MS].
      */
+    private val DEFAULT_ORDER_KEYS = listOf(
+        "APPLE_MUSIC", "BETTER_LYRICS", "KUGOU", "LRCLIB", "QQ_MUSIC", "LYRICS_OVH",
+    )
+
     private fun fetchParallelAuto(
         rawTitle: String, cleanTitle: String, artist: String, durationMs: Long,
+        cacheKey: String,
     ): FetchedPayload? {
-        val tasks = listOf<Pair<String, () -> FetchedPayload?>>(
-            "lyricsplus" to { tryLyricsPlus(rawTitle, cleanTitle, artist, durationMs) },
-            "lossless" to { tryLossless(rawTitle, cleanTitle, artist, durationMs) },
-            "netease" to { tryNetease(rawTitle, cleanTitle, artist, durationMs) },
-            "kugou" to { tryKugou(rawTitle, cleanTitle, artist, durationMs) },
-            "better-lyrics" to { tryBetterLyrics(rawTitle, cleanTitle, artist, durationMs) },
-            "qq-music" to { tryQqMusic(rawTitle, cleanTitle, artist, durationMs) },
-            "lrclib" to { tryLrclib(rawTitle, cleanTitle, artist, durationMs) },
+        data class SourceTask(val name: String, val wordCapable: Boolean, val fn: () -> FetchedPayload?)
+        val tasks = listOf(
+            SourceTask("lyricsplus", true) { tryLyricsPlus(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("lossless", true) { tryLossless(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("apple-paxsenix", true) { tryAppleMusicPaxsenix(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("better-lyrics", true) { tryBetterLyrics(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("kugou", true) { tryKugou(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("lrclib", false) { tryLrclib(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("qq-music", false) { tryQqMusic(rawTitle, cleanTitle, artist, durationMs) },
         )
-        val futures: List<Pair<String, Future<FetchedPayload?>>> = tasks.map { (name, fn) ->
-            name to fetchPool.submit(Callable {
+        // Clean up any stale pending upgrade entries older than 20s
+        val nowStart = System.currentTimeMillis()
+        pendingUpgrades.entries.removeIf { (_, v) ->
+            if (nowStart - v.createdAtMs > 20_000L) {
+                v.futures.forEach { (_, f) -> if (!f.isDone) f.cancel(true) }
+                true
+            } else false
+        }
+
+        val futures: List<Pair<SourceTask, Future<FetchedPayload?>>> = tasks.map { task ->
+            task to fetchPool.submit(Callable {
                 try {
-                    fn()
+                    task.fn()
                 } catch (_: Throwable) {
                     null
                 }
             })
         }
-        val deadline = System.currentTimeMillis() + PARALLEL_BUDGET_MS
+        val initialDeadline = nowStart + INITIAL_BUDGET_MS
+        val maxDeadline = nowStart + MAX_WAIT_MS
         val results = arrayOfNulls<FetchedPayload>(futures.size)
         val done = BooleanArray(futures.size)
+        var handoffToStage2 = false
         try {
             while (true) {
                 var allDone = true
+                var allWordCapableDone = true
+                var anyResultReady = false
                 for (i in futures.indices) {
                     if (!done[i] && futures[i].second.isDone) {
                         done[i] = true
                         results[i] = runCatching { futures[i].second.get() }.getOrNull()
                     }
-                    if (!done[i]) allDone = false
+                    if (!done[i]) {
+                        allDone = false
+                        if (futures[i].first.wordCapable) allWordCapableDone = false
+                    }
+                    if (results[i] != null) anyResultReady = true
                 }
-                // Check if the highest-priority undecided prefix is cleared and we already have a true word-sync hit
-                var prefixReady = true
+                // Fast immediate return as soon as the highest-priority WBW prefix finishes with a duration-matched WBW hit
+                var earlierWordPending = false
                 for (i in futures.indices) {
                     if (!done[i]) {
-                        prefixReady = false
-                        break
+                        if (futures[i].first.wordCapable) earlierWordPending = true
+                        continue
                     }
                     val r = results[i]
-                    if (r != null && r.isTrueWordSync) return r
+                    if (!earlierWordPending && r != null && r.isTrueWordSync && r.durationDiffMs <= MAX_DURATION_DIFF_MS) {
+                        return r
+                    }
                 }
-                if (allDone || System.currentTimeMillis() >= deadline) break
+                val now = System.currentTimeMillis()
+                // If all WBW sources finished and we already have a good line-sync result, return immediately
+                if (allWordCapableDone && results.any { it != null && it.durationDiffMs <= MAX_DURATION_DIFF_MS }) {
+                    break
+                }
+                // After initial budget (2.2s): if any result is ready, return it now (and keep WBW futures alive for Stage 2 upgrade if not WBW yet!)
+                if (anyResultReady && now >= initialDeadline) {
+                    break
+                }
+                if (allDone || now >= maxDeadline) break
                 try {
-                    Thread.sleep(40L)
+                    Thread.sleep(30L)
                 } catch (_: InterruptedException) {
                     break
                 }
             }
+
+            // Pick best available result so far
+            val best = results.withIndex()
+                .mapNotNull { (idx, res) -> res?.let { idx to it } }
+                .minWithOrNull(
+                    compareBy<Pair<Int, FetchedPayload>>(
+                        { it.second.durationDiffMs > MAX_DURATION_DIFF_MS },
+                        { !it.second.isTrueWordSync },
+                        { it.first },
+                        { it.second.durationDiffMs },
+                    ),
+                )?.second
+
+            if (best != null) {
+                // If best so far is NOT true word-by-word and WBW providers are still running, hand them off to Stage 2
+                if (!best.isTrueWordSync) {
+                    val remainingWbw = futures.indices
+                        .filter { !done[it] && futures[it].first.wordCapable }
+                        .map { futures[it].first.name to futures[it].second }
+                    if (remainingWbw.isNotEmpty()) {
+                        pendingUpgrades.remove(cacheKey)?.futures?.forEach { (_, f) -> if (!f.isDone) f.cancel(true) }
+                        pendingUpgrades[cacheKey] = PendingUpgrade(cacheKey, remainingWbw)
+                        handoffToStage2 = true
+                        // Cancel only non-WBW unfinished futures; keep remainingWbw alive!
+                        for (i in futures.indices) {
+                            if (!done[i] && !futures[i].first.wordCapable) {
+                                futures[i].second.cancel(true)
+                            }
+                        }
+                        return best.copy(upgradeKey = cacheKey)
+                    }
+                }
+                return best
+            }
         } finally {
-            futures.forEach { (_, f) -> if (!f.isDone) f.cancel(true) }
+            if (!handoffToStage2) {
+                futures.forEach { (_, f) -> if (!f.isDone) f.cancel(true) }
+            }
         }
-        // Pick best true word-sync result first, then best line-synced result by priority order
-        results.firstOrNull { it != null && it.isTrueWordSync }?.let { return it }
-        results.firstOrNull { it != null }?.let { return it }
         return tryLyricsOvh(rawTitle, cleanTitle, artist, durationMs)
     }
 
@@ -270,72 +407,78 @@ internal object OnlineLyricFetcher {
             if (res.isTrueWordSync) return res
             if (lineFallback == null) lineFallback = res
         }
-        val paxResult = try {
+        return tryAppleMusicPaxsenix(rawTitle, cleanTitle, artist, durationMs) ?: lineFallback
+    }
+
+    private fun tryAppleMusicPaxsenix(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
+        return try {
             val primaryArtist = primaryArtistName(artist)
             val term = if (primaryArtist.isNotBlank()) "$cleanTitle $primaryArtist" else cleanTitle
-            val searchUrl = "https://itunes.apple.com/search?term=${enc(term)}&entity=song&limit=5"
-            val searchBody = httpGet(searchUrl)
-            val results = searchBody?.let { JSONObject(it).optJSONArray("results") }
-            var trackId: Long? = null
-            if (results != null) {
-                for (i in 0 until results.length()) {
-                    val item = results.optJSONObject(i) ?: continue
-                    val id = item.optLong("trackId", 0L)
-                    if (id <= 0L) continue
-                    val tName = item.optString("trackName")
-                    val aName = item.optString("artistName")
-                    if (trackId == null) trackId = id
-                    if (tName.contains(cleanTitle, ignoreCase = true) &&
-                        (primaryArtist.isBlank() || aName.contains(primaryArtist, ignoreCase = true))) {
-                        trackId = id
-                        break
-                    }
+            val searchUrl = "https://itunes.apple.com/search?term=${enc(term)}&entity=song&limit=6"
+            val searchBody = httpGet(searchUrl) ?: return null
+            val results = JSONObject(searchBody).optJSONArray("results") ?: return null
+            var bestId: Long? = null
+            var bestScore = Long.MAX_VALUE
+            var bestDrift = 0L
+            for (i in 0 until results.length()) {
+                val item = results.optJSONObject(i) ?: continue
+                val id = item.optLong("trackId", 0L)
+                if (id <= 0L) continue
+                val tName = item.optString("trackName")
+                val aName = item.optString("artistName")
+                val itemDurMs = item.optLong("trackTimeMillis", 0L)
+                val drift = if (durationMs > 0L && itemDurMs > 0L) abs(itemDurMs - durationMs) else 0L
+                if (durationMs > 0L && itemDurMs > 0L && drift > MAX_DURATION_DIFF_MS) continue
+                val titleMatch = tName.contains(cleanTitle, ignoreCase = true)
+                val artistMatch = primaryArtist.isBlank() || aName.contains(primaryArtist, ignoreCase = true)
+                val penalty = (if (titleMatch) 0L else 20_000L) + (if (artistMatch) 0L else 10_000L)
+                val score = penalty + drift
+                if (score < bestScore) {
+                    bestScore = score
+                    bestDrift = drift
+                    bestId = id
                 }
             }
-            if (trackId != null) {
-                val lyricBody = httpGet("https://lyrics.paxsenix.org/apple-music/lyrics?id=$trackId")
-                if (lyricBody != null) {
-                    val obj = JSONObject(lyricBody)
-                    val ttml = obj.optString("ttml").takeIf { it.isNotBlank() }
-                        ?: obj.optString("ttmlContent").takeIf { it.isNotBlank() }
-                    if (ttml != null) {
-                        val lrc = ttmlToEnhancedLrc(ttml)
-                        if (lrc.isNotBlank()) {
-                            val hasWords = lrc.contains(ANGLE_TS_REGEX)
-                            val payload = JSONObject()
-                                .put("songName", rawTitle)
-                                .put("artist", artist)
-                                .put("lyric", lrc)
-                                .put("ttml", ttml)
-                                .toString()
-                            Log.i(TAG, "Fetched TTML word-sync lyrics from Apple Music (id=$trackId, word=$hasWords)")
-                            return FetchedPayload("apple-music", payload, isTrueWordSync = hasWords)
-                        }
-                    }
-                    val contentArr = obj.optJSONArray("content")
-                    if (contentArr != null && contentArr.length() > 0) {
-                        val elrcFromContent = paxsenixContentToEnhancedLrc(contentArr)
-                        if (elrcFromContent.isNotBlank()) {
-                            val hasWords = elrcFromContent.contains(ANGLE_TS_REGEX)
-                            Log.i(TAG, "Fetched word-sync JSON lyrics from Apple Music (id=$trackId, word=$hasWords)")
-                            return FetchedPayload("apple-music", buildLrcPayload(rawTitle, artist, elrcFromContent, 0L), isTrueWordSync = hasWords)
-                        }
-                    }
-                    val elrc = obj.optString("elrc").takeIf { it.isNotBlank() }
-                        ?: obj.optString("lrc").takeIf { it.isNotBlank() }
-                    if (elrc != null) {
-                        val hasWords = elrc.contains(ANGLE_TS_REGEX)
-                        Log.i(TAG, "Fetched LRC lyrics from Apple Music (id=$trackId, word=$hasWords)")
-                        return FetchedPayload("apple-music", buildLrcPayload(rawTitle, artist, elrc, 0L), isTrueWordSync = hasWords)
-                    }
+            val trackId = bestId ?: return null
+            val lyricBody = httpGet("https://lyrics.paxsenix.org/apple-music/lyrics?id=$trackId") ?: return null
+            val obj = JSONObject(lyricBody)
+            val ttml = obj.optString("ttml").takeIf { it.isNotBlank() }
+                ?: obj.optString("ttmlContent").takeIf { it.isNotBlank() }
+            if (ttml != null) {
+                val lrc = ttmlToEnhancedLrc(ttml)
+                if (lrc.isNotBlank()) {
+                    val hasWords = lrc.contains(ANGLE_TS_REGEX)
+                    val payload = JSONObject()
+                        .put("songName", rawTitle)
+                        .put("artist", artist)
+                        .put("lyric", lrc)
+                        .put("ttml", ttml)
+                        .toString()
+                    Log.i(TAG, "Fetched TTML word-sync lyrics from Apple Music Paxsenix (id=$trackId, drift=${bestDrift}ms, word=$hasWords)")
+                    return FetchedPayload("apple-music", payload, isTrueWordSync = hasWords, durationDiffMs = bestDrift)
                 }
+            }
+            val contentArr = obj.optJSONArray("content")
+            if (contentArr != null && contentArr.length() > 0) {
+                val elrcFromContent = paxsenixContentToEnhancedLrc(contentArr)
+                if (elrcFromContent.isNotBlank()) {
+                    val hasWords = elrcFromContent.contains(ANGLE_TS_REGEX)
+                    Log.i(TAG, "Fetched word-sync JSON lyrics from Apple Music Paxsenix (id=$trackId, drift=${bestDrift}ms, word=$hasWords)")
+                    return FetchedPayload("apple-music", buildLrcPayload(rawTitle, artist, elrcFromContent, durationMs), isTrueWordSync = hasWords, durationDiffMs = bestDrift)
+                }
+            }
+            val elrc = obj.optString("elrc").takeIf { it.isNotBlank() }
+                ?: obj.optString("lrc").takeIf { it.isNotBlank() }
+            if (elrc != null) {
+                val hasWords = elrc.contains(ANGLE_TS_REGEX)
+                Log.i(TAG, "Fetched LRC lyrics from Apple Music Paxsenix (id=$trackId, drift=${bestDrift}ms, word=$hasWords)")
+                return FetchedPayload("apple-music", buildLrcPayload(rawTitle, artist, elrc, durationMs), isTrueWordSync = hasWords, durationDiffMs = bestDrift)
             }
             null
         } catch (e: Exception) {
-            Log.w(TAG, "Apple Music failed: ${e.message}")
+            Log.w(TAG, "Apple Music Paxsenix failed: ${e.message}")
             null
         }
-        return paxResult ?: lineFallback
     }
 
     // 0b. Lossless / binimum.org Apple Music TTML archive (fast, duration-matched, word-sync prioritized)
@@ -356,6 +499,7 @@ internal object OnlineLyricFetcher {
             val results = JSONObject(searchBody).optJSONArray("results") ?: return null
             var bestUrl: String? = null
             var bestScore = Long.MAX_VALUE
+            var bestDrift = 0L
             var bestIsWord = false
             for (i in 0 until results.length()) {
                 val item = results.optJSONObject(i) ?: continue
@@ -364,10 +508,11 @@ internal object OnlineLyricFetcher {
                 val isWord = item.optString("timing_type").equals("word", ignoreCase = true)
                 val itemDurMs = item.optLong("duration", 0L) * 1000L
                 val drift = if (durationMs > 0L && itemDurMs > 0L) abs(itemDurMs - durationMs) else 0L
-                if (durationMs > 0L && itemDurMs > 0L && drift > 6_000L) continue
+                if (durationMs > 0L && itemDurMs > 0L && drift > MAX_DURATION_DIFF_MS) continue
                 val score = (if (isWord) 0L else 1_000_000L) + drift
                 if (score < bestScore) {
                     bestScore = score
+                    bestDrift = drift
                     bestUrl = url
                     bestIsWord = isWord
                 }
@@ -394,8 +539,8 @@ internal object OnlineLyricFetcher {
             } else {
                 buildLrcPayload(rawTitle, artist, lrc, durationMs)
             }
-            Log.i(TAG, "Fetched TTML from Lossless (word=${bestIsWord || hasWordTags}, len=${lrc.length})")
-            FetchedPayload("apple-music", payload, isTrueWordSync = bestIsWord || hasWordTags)
+            Log.i(TAG, "Fetched TTML from Lossless (word=${bestIsWord || hasWordTags}, drift=${bestDrift}ms, len=${lrc.length})")
+            FetchedPayload("apple-music", payload, isTrueWordSync = bestIsWord || hasWordTags, durationDiffMs = bestDrift)
         } catch (e: Exception) {
             Log.w(TAG, "Lossless failed: ${e.message}")
             null
@@ -464,12 +609,13 @@ internal object OnlineLyricFetcher {
                 val drift = if (durationMs > 0L && itemDurMs > 0L) abs(itemDurMs - durationMs) else 0L
                 val synced = item.optString("syncedLyrics").takeIf { it.isNotBlank() }
                 if (synced != null) {
-                    if (durationMs <= 0L || itemDurMs <= 0L || drift <= 6_000L) {
+                    if (durationMs <= 0L || itemDurMs <= 0L || drift <= MAX_DURATION_DIFF_MS) {
                         if (drift < bestSyncedDrift) {
                             bestSyncedDrift = drift
                             bestSynced = synced
                         }
                     } else if (bestSynced == null) {
+                        bestSyncedDrift = drift
                         bestSynced = synced
                     }
                 }
@@ -478,8 +624,9 @@ internal object OnlineLyricFetcher {
                 }
             }
             val lrc = bestSynced ?: bestPlain?.let { plainToSyntheticLrc(it, durationMs) } ?: return null
-            Log.i(TAG, "Fetched lyrics from LRCLIB /search (synced=${bestSynced != null}, drift=${bestSyncedDrift}ms)")
-            FetchedPayload("lrclib", buildLrcPayload(rawTitle, artist, lrc, durationMs))
+            val finalDrift = if (bestSynced != null && bestSyncedDrift < Long.MAX_VALUE) bestSyncedDrift else 10_000L
+            Log.i(TAG, "Fetched lyrics from LRCLIB /search (synced=${bestSynced != null}, drift=${finalDrift}ms)")
+            FetchedPayload("lrclib", buildLrcPayload(rawTitle, artist, lrc, durationMs), durationDiffMs = finalDrift)
         } catch (e: Exception) {
             Log.w(TAG, "LRCLIB /search failed: ${e.message}")
             null
@@ -610,99 +757,7 @@ internal object OnlineLyricFetcher {
         return out.toString()
     }
 
-    // 3b. NetEase Cloud Music (prefers YRC true word-by-word, falls back to LRC)
-    private fun tryNetease(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
-        return try {
-            val primaryArtist = primaryArtistName(artist)
-            val kw = if (primaryArtist.isNotBlank()) "$cleanTitle $primaryArtist" else cleanTitle
-            val form = "s=${enc(kw)}&type=1&offset=0&limit=5"
-            val headers = mapOf(
-                "Referer" to "https://music.163.com/",
-                "Cookie" to "appver=2.0.2",
-            )
-            val searchBody = httpPostFormWithHeaders("https://music.163.com/api/cloudsearch/pc", form, headers)
-                ?: return null
-            val songs = JSONObject(searchBody).optJSONObject("result")?.optJSONArray("songs") ?: return null
-            if (songs.length() == 0) return null
-
-            var bestId = 0L
-            var bestScore = Long.MAX_VALUE
-            for (i in 0 until songs.length()) {
-                val s = songs.optJSONObject(i) ?: continue
-                val id = s.optLong("id", 0L)
-                if (id <= 0L) continue
-                val dt = s.optLong("dt", 0L)
-                val diff = if (durationMs > 0L && dt > 0L) abs(dt - durationMs) else i * 5_000L
-                if (diff < bestScore) {
-                    bestScore = diff
-                    bestId = id
-                }
-            }
-            if (bestId <= 0L) return null
-
-            val lrcUrl = "https://music.163.com/api/song/lyric?id=$bestId&lv=1&tv=1&yv=1"
-            val lrcBody = httpGetWithHeaders(lrcUrl, mapOf("Referer" to "https://music.163.com/")) ?: return null
-            val root = JSONObject(lrcBody)
-            val yrcRaw = root.optJSONObject("yrc")?.optString("lyric").orEmpty()
-            if (yrcRaw.isNotBlank()) {
-                val elrc = yrcToEnhancedLrc(yrcRaw)
-                if (elrc.contains(ANGLE_TS_REGEX)) {
-                    Log.i(TAG, "Fetched YRC word-sync lyrics from NetEase (id=$bestId, ${elrc.length} chars)")
-                    return FetchedPayload("netease-yrc", buildLrcPayload(rawTitle, artist, elrc, durationMs), isTrueWordSync = true)
-                }
-            }
-            val lrcRaw = root.optJSONObject("lrc")?.optString("lyric").orEmpty()
-            if (lrcRaw.contains("[") && lrcRaw.contains("]")) {
-                Log.i(TAG, "Fetched LRC lyrics from NetEase (id=$bestId, ${lrcRaw.length} chars)")
-                return FetchedPayload("netease", buildLrcPayload(rawTitle, artist, lrcRaw, durationMs))
-            }
-            null
-        } catch (e: Exception) {
-            Log.w(TAG, "NetEase failed: ${e.message}")
-            null
-        }
-    }
-
-    private fun yrcToEnhancedLrc(yrc: String): String {
-        val lineRegex = Regex("""^\[(\d+),(\d+)](.*)$""")
-        val wordRegex = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
-        val out = StringBuilder()
-        for (rawLine in yrc.lineSequence()) {
-            val trimmed = rawLine.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("{")) continue
-            val lm = lineRegex.matchEntire(trimmed) ?: continue
-            val lineStart = lm.groupValues[1].toLongOrNull() ?: continue
-            val lineDur = lm.groupValues[2].toLongOrNull() ?: 0L
-            val body = lm.groupValues[3]
-            val pieces = wordRegex.findAll(body).toList()
-            if (pieces.isEmpty()) continue
-            val row = StringBuilder()
-            var lastEnd = lineStart
-            for (j in pieces.indices) {
-                val m = pieces[j]
-                val wStart = m.groupValues[1].toLongOrNull() ?: continue
-                val wDur = m.groupValues[2].toLongOrNull() ?: 0L
-                val tok = m.groupValues[3]
-                if (tok.isEmpty()) continue
-                val wEnd = wStart + wDur
-                row.append(formatAngleTime(wStart)).append(tok)
-                val nextStart = pieces.getOrNull(j + 1)?.groupValues?.get(1)?.toLongOrNull()
-                if (nextStart != null && wEnd + 60L < nextStart) {
-                    row.append(formatAngleTime(wEnd))
-                }
-                if (wEnd > lastEnd) lastEnd = wEnd
-            }
-            if (row.isNotEmpty()) {
-                val finalEnd = maxOf(lineStart + lineDur, lastEnd)
-                out.append(formatLrcTime(lineStart)).append(row)
-                if (finalEnd > lineStart) out.append(formatAngleTime(finalEnd))
-                out.append('\n')
-            }
-        }
-        return out.toString()
-    }
-
-    // 3c. QQ Music (synced LRC, fast & unblocked in Mainland China)
+    // 3b. QQ Music (synced LRC, fast & unblocked in Mainland China)
     private fun tryQqMusic(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
         return try {
             val primaryArtist = primaryArtistName(artist)
@@ -718,14 +773,15 @@ internal object OnlineLyricFetcher {
             if (list.length() == 0) return null
 
             var bestMid: String? = null
-            var bestScore = Long.MAX_VALUE
+            var bestDrift = Long.MAX_VALUE
             for (i in 0 until list.length()) {
                 val item = list.optJSONObject(i) ?: continue
                 val mid = item.optString("songmid").takeIf { it.isNotBlank() } ?: continue
                 val durMs = item.optLong("interval", 0L) * 1000L
-                val diff = if (durationMs > 0L && durMs > 0L) abs(durMs - durationMs) else i * 5_000L
-                if (diff < bestScore) {
-                    bestScore = diff
+                val diff = if (durationMs > 0L && durMs > 0L) abs(durMs - durationMs) else i * 3_000L
+                if (durationMs > 0L && durMs > 0L && diff > MAX_DURATION_DIFF_MS) continue
+                if (diff < bestDrift) {
+                    bestDrift = diff
                     bestMid = mid
                 }
             }
@@ -735,8 +791,8 @@ internal object OnlineLyricFetcher {
             val rawLrc = JSONObject(lrcBody).optString("lyric")
             val lrc = decodeNumericEntities(decodeXmlEntities(rawLrc))
             if (!lrc.contains("[") || !lrc.contains("]")) return null
-            Log.i(TAG, "Fetched LRC lyrics from QQ Music (mid=$mid, ${lrc.length} chars)")
-            FetchedPayload("qq-music", buildLrcPayload(rawTitle, artist, lrc, durationMs))
+            Log.i(TAG, "Fetched LRC lyrics from QQ Music (mid=$mid, drift=${bestDrift}ms, ${lrc.length} chars)")
+            FetchedPayload("qq-music", buildLrcPayload(rawTitle, artist, lrc, durationMs), durationDiffMs = bestDrift)
         } catch (e: Exception) {
             Log.w(TAG, "QQ Music failed: ${e.message}")
             null
@@ -1318,26 +1374,6 @@ internal object OnlineLyricFetcher {
             extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         return try {
-            if (conn.responseCode !in 200..299) null
-            else conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun httpPostFormWithHeaders(urlStr: String, formBody: String, extraHeaders: Map<String, String>): String? {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            doOutput = true
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "application/json, text/plain, */*")
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        return try {
-            conn.outputStream.use { it.write(formBody.toByteArray(StandardCharsets.UTF_8)) }
             if (conn.responseCode !in 200..299) null
             else conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
         } finally {

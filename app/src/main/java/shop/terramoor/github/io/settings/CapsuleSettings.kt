@@ -40,7 +40,7 @@ internal enum class PauseBehavior { KEEP_CURRENT, RESTORE_NATIVE }
 internal enum class SecondRowContent { TRANSLATION, LYRIC }
 internal enum class LyricSwitchMode { AFTER_END, AT_NEXT_START }
 internal enum class MissingTranslationMode { SINGLE_LINE, DOUBLE_LYRICS }
-internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, LRCLIB, KUGOU, QQ_MUSIC, NETEASE, LYRICS_OVH, EXTERNAL_ONLY }
+internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, LRCLIB, KUGOU, QQ_MUSIC, LYRICS_OVH, EXTERNAL_ONLY }
 internal enum class TranslateTargetLang(val code: String, val label: String) {
     SYSTEM("system", "System"),
     VI("vi", "Tiếng Việt"),

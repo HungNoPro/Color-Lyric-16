@@ -1349,7 +1349,6 @@ private fun LyricsPage(
         LyricSourceMode.LRCLIB to stringResource(R.string.source_lrclib),
         LyricSourceMode.KUGOU to stringResource(R.string.source_kugou),
         LyricSourceMode.QQ_MUSIC to stringResource(R.string.source_qq_music),
-        LyricSourceMode.NETEASE to stringResource(R.string.source_netease),
         LyricSourceMode.LYRICS_OVH to stringResource(R.string.source_lyrics_ovh),
         LyricSourceMode.EXTERNAL_ONLY to stringResource(R.string.source_external_only),
     )

@@ -33,6 +33,24 @@ class LyricBridgeProvider : ContentProvider() {
                     putString(EXTRA_SOURCE, fetched.source)
                     putBoolean(EXTRA_WORD_TIMED, fetched.isTrueWordSync)
                     putString(EXTRA_PAYLOAD, adjustedPayload)
+                    if (!fetched.upgradeKey.isNullOrBlank()) {
+                        putString(EXTRA_UPGRADE_KEY, fetched.upgradeKey)
+                    }
+                }
+            }
+            METHOD_AWAIT_WBW_UPGRADE -> {
+                val upgradeKey = input.getString(EXTRA_UPGRADE_KEY).orEmpty()
+                val interpolateWords = input.getBoolean(EXTRA_INTERPOLATE_WORDS, false)
+                val upgraded = OnlineLyricFetcher.awaitWbwUpgrade(ctx, upgradeKey) ?: return Bundle()
+                val adjustedPayload = OnlineLyricFetcher.applyInterpolationMode(
+                    upgraded.payloadJson,
+                    upgraded.isTrueWordSync,
+                    interpolateWords,
+                )
+                Bundle().apply {
+                    putString(EXTRA_SOURCE, upgraded.source)
+                    putBoolean(EXTRA_WORD_TIMED, upgraded.isTrueWordSync)
+                    putString(EXTRA_PAYLOAD, adjustedPayload)
                 }
             }
             METHOD_TRANSLATE_LINES -> {
@@ -122,6 +140,7 @@ class LyricBridgeProvider : ContentProvider() {
     companion object {
         const val AUTHORITY_SUFFIX = ".LyricBridge"
         const val METHOD_FETCH_LYRICS = "fetch_lyrics"
+        const val METHOD_AWAIT_WBW_UPGRADE = "await_wbw_upgrade"
         const val METHOD_TRANSLATE_LINES = "translate_lines"
         const val METHOD_REPORT_HOOK_STATUS = "report_hook_status"
         const val METHOD_REPORT_NOW_PLAYING = "report_now_playing"
@@ -138,6 +157,7 @@ class LyricBridgeProvider : ContentProvider() {
         const val EXTRA_LYRICS_LINES_JSON = "lyrics_lines_json"
         const val EXTRA_OFFSET_MS = "offset_ms"
         const val EXTRA_PAYLOAD = "payload"
+        const val EXTRA_UPGRADE_KEY = "upgrade_key"
         const val EXTRA_LINES = "lines"
         const val EXTRA_TARGET_LANG = "target_lang"
         const val EXTRA_TRANSLATIONS = "translations"

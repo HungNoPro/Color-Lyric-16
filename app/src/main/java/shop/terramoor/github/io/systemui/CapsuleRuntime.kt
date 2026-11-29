@@ -59,6 +59,7 @@ internal class CapsuleRuntime(
     private val readingNativeMetadata = ThreadLocal<Boolean>()
     private var lastReportedNowPlayingKey: String? = null
     private var lastReportedCoverTrack: String? = null
+    private var lastReportedCoverId: Int = 0
     private var lastReportedLyricsHash: Int = 0
     private var aodTitleView = WeakReference<android.widget.TextView>(null)
     private var aodArtistView = WeakReference<android.widget.TextView>(null)
@@ -352,16 +353,25 @@ internal class CapsuleRuntime(
     ) {
         val ctx = resolveAppContext() ?: return
         val trackKey = "$title|$artist"
-        val needCover = artwork != null && !artwork.isRecycled && trackKey != lastReportedCoverTrack
+        val coverId = if (artwork != null && !artwork.isRecycled) {
+            artwork.generationId xor System.identityHashCode(artwork)
+        } else 0
+        val needCover = coverId != 0 && (trackKey != lastReportedCoverTrack || coverId != lastReportedCoverId)
         val lyricsHash = if (timeline != null && source.isNotBlank()) System.identityHashCode(timeline) else 0
         val needLyrics = lyricsHash != 0 && lyricsHash != lastReportedLyricsHash
         val sig = "$trackKey|$source|$wordTimed"
         if (sig == lastReportedNowPlayingKey && !needCover && !needLyrics) return
         lastReportedNowPlayingKey = sig
-        if (needCover) lastReportedCoverTrack = trackKey
+        if (needCover) {
+            lastReportedCoverTrack = trackKey
+            lastReportedCoverId = coverId
+        }
         if (needLyrics) lastReportedLyricsHash = lyricsHash
         if (title.isBlank() || source.isBlank()) {
-            if (title.isBlank()) lastReportedCoverTrack = null
+            if (title.isBlank()) {
+                lastReportedCoverTrack = null
+                lastReportedCoverId = 0
+            }
             lastReportedLyricsHash = 0
         }
         val uri = android.net.Uri.parse("content://$modulePackage${LyricBridgeProvider.AUTHORITY_SUFFIX}")
@@ -1756,6 +1766,7 @@ internal class CapsuleRuntime(
                     val payload = reply?.getString(LyricBridgeProvider.EXTRA_PAYLOAD)?.takeIf { it.isNotBlank() } ?: return@execute
                     val source = reply.getString(LyricBridgeProvider.EXTRA_SOURCE).orEmpty()
                     val isTrueWordSync = reply.getBoolean(LyricBridgeProvider.EXTRA_WORD_TIMED, false)
+                    val upgradeKey = reply.getString(LyricBridgeProvider.EXTRA_UPGRADE_KEY)?.takeIf { it.isNotBlank() }
                     main.post {
                         if (session !== this || trackSequence != seq || timeline != null) return@post
                         val parsed = LyricPayload.inspect(payload, targetTrack.title, false, targetTrack.artist)
@@ -1784,6 +1795,55 @@ internal class CapsuleRuntime(
                         )
                         render()
                         requestOnlineTranslation(fetchedTimeline, seq)
+                    }
+                    // Stage 2: if a non-WBW source arrived first while WBW providers are still running,
+                    // wait for the best WBW result and upgrade seamlessly in place.
+                    if (upgradeKey != null && !isTrueWordSync) {
+                        val upArgs = android.os.Bundle().apply {
+                            putString(LyricBridgeProvider.EXTRA_UPGRADE_KEY, upgradeKey)
+                            putBoolean(LyricBridgeProvider.EXTRA_INTERPOLATE_WORDS, settings.interpolateWordLyrics)
+                        }
+                        val upReply = try {
+                            ctx.contentResolver.call(uri, LyricBridgeProvider.METHOD_AWAIT_WBW_UPGRADE, null, upArgs)
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "WBW upgrade IPC failed: ${e.message}")
+                            null
+                        }
+                        val upPayload = upReply?.getString(LyricBridgeProvider.EXTRA_PAYLOAD)?.takeIf { it.isNotBlank() }
+                        val upSource = upReply?.getString(LyricBridgeProvider.EXTRA_SOURCE).orEmpty()
+                        val upTrueWord = upReply?.getBoolean(LyricBridgeProvider.EXTRA_WORD_TIMED, false) ?: false
+                        if (upPayload != null && upTrueWord) {
+                            main.post {
+                                if (session !== this || trackSequence != seq || this.isTrueWordSync) return@post
+                                val parsed = LyricPayload.inspect(upPayload, targetTrack.title, false, targetTrack.artist)
+                                val upgradedTimeline = parsed.timeline ?: return@post
+                                timeline = upgradedTimeline
+                                this.isTrueWordSync = true
+                                currentLyricSource = upSource
+                                raw = upPayload
+                                storeBridgedPayload(targetTrack.title, upPayload)
+                                runCatching { org.json.JSONObject(upPayload).optString("lyric") }
+                                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { lrcText ->
+                                        injectSeedlingLyrics(targetTrack.title, targetTrack.artist, lrcText)
+                                    }
+                                lastLoggedLine = null
+                                onlineTranslateSeq = -1L
+                                val wordLines = upgradedTimeline.lines.count { it.words.isNotEmpty() }
+                                val msg = "[lyrics] UPGRADED_WBW($upSource), lines=${upgradedTimeline.lines.size}, wordLines=$wordLines"
+                                logLyrics(msg)
+                                Log.i(TAG, msg)
+                                reportNowPlayingNow(
+                                    title = targetTrack.title.orEmpty(),
+                                    artist = targetTrack.artist.orEmpty(),
+                                    source = upSource,
+                                    wordTimed = true,
+                                    artwork = aodArtwork(),
+                                    timeline = upgradedTimeline,
+                                )
+                                render()
+                                requestOnlineTranslation(upgradedTimeline, seq)
+                            }
+                        }
                     }
                 }
             }
