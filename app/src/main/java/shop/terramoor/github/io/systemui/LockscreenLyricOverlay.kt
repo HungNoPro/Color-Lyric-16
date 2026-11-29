@@ -30,6 +30,7 @@ internal class LockscreenLyricOverlay {
     private var bgMirrorView: ImageView? = null
     private var lastMirroredDrawableId: Int = 0
     private var container: LinearLayout? = null
+    private var textColumnView: LinearLayout? = null
     private var mainView: TextView? = null
     private var subView: TextView? = null
     private var active = false
@@ -127,6 +128,7 @@ internal class LockscreenLyricOverlay {
         }
         if (strip.visibility != View.VISIBLE) strip.visibility = View.VISIBLE
         strip.layout(0, h - extra, w, h)
+        syncTextBlockCentering(row)
         syncMusicBackgroundUniformity(row, uniform = true)
     }
 
@@ -175,8 +177,22 @@ internal class LockscreenLyricOverlay {
             }
         }
 
+        syncTextBlockCentering(host)
         if (activeChanged) requestHostRelayout()
         else if (host != null) syncMusicBackgroundUniformity(host, uniform = true)
+    }
+
+    private fun syncTextBlockCentering(host: ViewGroup?) {
+        val col = textColumnView ?: return
+        val availW = (col.width - col.paddingLeft - col.paddingRight).takeIf { it > 0 }
+            ?: host?.let { it.width - (32f * it.resources.displayMetrics.density).roundToInt() }
+            ?: return
+        if (availW <= 0) return
+        val mainW = lastMain?.let { mainView?.paint?.measureText(it) } ?: 0f
+        val subW = lastSub?.let { subView?.paint?.measureText(it) } ?: 0f
+        val maxLineW = maxOf(mainW, subW)
+        val targetTx = if (maxLineW in 1f..availW.toFloat()) ((availW - maxLineW) * 0.5f) else 0f
+        if (col.translationX != targetTx) col.translationX = targetTx
     }
 
     fun clear() {
@@ -294,18 +310,21 @@ internal class LockscreenLyricOverlay {
                 setTextColor(Color.argb(245, 255, 255, 255))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER_HORIZONTAL
+                gravity = Gravity.START
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
                 setLineSpacing(1.5f * density, 1f)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+                }
                 setShadowLayer(2f * density, 0f, 1f * density, Color.argb(95, 0, 0, 0))
             }
             val subTv = TextView(ctx).apply {
                 setTextColor(Color.argb(180, 255, 255, 255))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT
-                gravity = Gravity.CENTER_HORIZONTAL
+                gravity = Gravity.START
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
@@ -313,7 +332,7 @@ internal class LockscreenLyricOverlay {
             }
             val textColumn = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 val padH = (16f * density).roundToInt()
                 setPadding(padH, (6f * density).roundToInt(), padH, (8f * density).roundToInt())
                 addView(
@@ -356,6 +375,7 @@ internal class LockscreenLyricOverlay {
                 visibility = if (active) View.VISIBLE else View.GONE
             }
             container = strip
+            textColumnView = textColumn
             mainView = mainTv
             subView = subTv
             if (lastMain != null) mainTv.text = lastMain
