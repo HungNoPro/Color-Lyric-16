@@ -178,6 +178,8 @@ class LyricBridgeProvider : ContentProvider() {
             val artist: String = "",
             val source: String = "",
             val wordTimed: Boolean = false,
+            val coverRev: Long = 0L,
+            val lyricsRev: Long = 0L,
             val updatedAt: Long = 0L,
         )
 
@@ -188,6 +190,8 @@ class LyricBridgeProvider : ContentProvider() {
                 artist = prefs.getString(KEY_NP_ARTIST, "").orEmpty(),
                 source = prefs.getString(KEY_NP_SOURCE, "").orEmpty(),
                 wordTimed = prefs.getBoolean(KEY_NP_WORD_TIMED, false),
+                coverRev = prefs.getLong(KEY_NP_COVER_REV, 0L),
+                lyricsRev = prefs.getLong(KEY_NP_LYRICS_REV, 0L),
                 updatedAt = prefs.getLong(KEY_UPDATED_AT, 0L),
             )
         }

@@ -212,7 +212,8 @@ internal class CapsuleLabels(
         val cameraWidth = (lens?.radiusX?.times(2f) ?: (32f * density))
         val coverSlot = if (showCover) maxOf(target.artwork.width.toFloat(), 20f * density) + 14f * density else 12f * density
         val waveSlot = if (showWaveform) maxOf(target.waveform.width.toFloat(), 20f * density) + 14f * density else 12f * density
-        val compactTarget = (coverSlot + cameraWidth + waveSlot).coerceIn(88f * density, width.toFloat())
+        val minCompact = minOf(88f * density, width.toFloat())
+        val compactTarget = (coverSlot + cameraWidth + waveSlot).coerceIn(minCompact, width.toFloat())
         return ((width - compactTarget) / 2f).coerceAtLeast(0f)
     }
 

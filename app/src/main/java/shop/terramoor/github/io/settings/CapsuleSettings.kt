@@ -40,7 +40,7 @@ internal enum class PauseBehavior { KEEP_CURRENT, RESTORE_NATIVE }
 internal enum class SecondRowContent { TRANSLATION, LYRIC }
 internal enum class LyricSwitchMode { AFTER_END, AT_NEXT_START }
 internal enum class MissingTranslationMode { SINGLE_LINE, DOUBLE_LYRICS }
-internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, LRCLIB, KUGOU, LYRICS_OVH, EXTERNAL_ONLY }
+internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, LRCLIB, KUGOU, QQ_MUSIC, NETEASE, LYRICS_OVH, EXTERNAL_ONLY }
 internal enum class TranslateTargetLang(val code: String, val label: String) {
     SYSTEM("system", "System"),
     VI("vi", "Tiếng Việt"),
@@ -103,6 +103,7 @@ internal data class CapsuleSettings(
     val autoTranslateVi: Boolean = true,
     val translateTargetLang: TranslateTargetLang = TranslateTargetLang.SYSTEM,
     val lockscreenBridge: Boolean = true,
+    val lockscreenLyricArea: Boolean = true,
     val aodUnlockWhitelist: Boolean = true,
     val autoClearCache: Boolean = false,
     val appWhitelistEnabled: Boolean = false,
@@ -165,6 +166,7 @@ internal data class CapsuleSettings(
         const val AUTO_TRANSLATE_VI = "auto_translate_vi"
         const val TRANSLATE_TARGET_LANG = "translate_target_lang"
         const val LOCKSCREEN_BRIDGE = "lockscreen_bridge"
+        const val LOCKSCREEN_LYRIC_AREA = "lockscreen_lyric_area"
         const val AOD_UNLOCK_WHITELIST = "aod_unlock_whitelist"
         const val AUTO_CLEAR_CACHE = "auto_clear_cache"
         const val APP_WHITELIST_ENABLED = "app_whitelist_enabled"
@@ -208,6 +210,7 @@ internal data class CapsuleSettings(
                 autoTranslateVi = prefs.getBoolean(AUTO_TRANSLATE_VI, defaults.autoTranslateVi),
                 translateTargetLang = prefs.enumValue(TRANSLATE_TARGET_LANG, defaults.translateTargetLang),
                 lockscreenBridge = prefs.getBoolean(LOCKSCREEN_BRIDGE, defaults.lockscreenBridge),
+                lockscreenLyricArea = prefs.getBoolean(LOCKSCREEN_LYRIC_AREA, defaults.lockscreenLyricArea),
                 aodUnlockWhitelist = prefs.getBoolean(AOD_UNLOCK_WHITELIST, defaults.aodUnlockWhitelist),
                 autoClearCache = prefs.getBoolean(AUTO_CLEAR_CACHE, defaults.autoClearCache),
                 appWhitelistEnabled = prefs.getBoolean(APP_WHITELIST_ENABLED, defaults.appWhitelistEnabled),

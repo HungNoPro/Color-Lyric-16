@@ -13,8 +13,8 @@ android {
         applicationId = "com.hungnopro.coslrc16"
         minSdk = 34
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.2.2"
+        versionCode = 13
+        versionName = "1.2.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -47,6 +47,11 @@ android {
             optimization {
                 enable = true
             }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -55,10 +60,10 @@ android {
     }
 }
 
-// Keep one development build and one release build, with different package identities.
+// Keep local debug/release and public release variants.
 androidComponents.beforeVariants { variant ->
     val distribution = variant.productFlavors.single().second
-    variant.enable = (distribution == "local" && variant.buildType == "debug") ||
+    variant.enable = (distribution == "local" && (variant.buildType == "debug" || variant.buildType == "release")) ||
         (distribution == "public" && variant.buildType == "release")
 }
 

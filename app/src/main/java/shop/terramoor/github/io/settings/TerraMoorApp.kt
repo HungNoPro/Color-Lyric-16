@@ -141,6 +141,7 @@ class TerraMoorApp : Application(), XposedServiceHelper.OnServiceListener {
             CapsuleSettings.INTERPOLATE_WORD_LYRICS -> current.copy(interpolateWordLyrics = checked)
             CapsuleSettings.AUTO_TRANSLATE_VI -> current.copy(autoTranslateVi = checked)
             CapsuleSettings.LOCKSCREEN_BRIDGE -> current.copy(lockscreenBridge = checked)
+            CapsuleSettings.LOCKSCREEN_LYRIC_AREA -> current.copy(lockscreenLyricArea = checked)
             CapsuleSettings.AOD_UNLOCK_WHITELIST -> current.copy(aodUnlockWhitelist = checked)
             CapsuleSettings.AUTO_CLEAR_CACHE -> current.copy(autoClearCache = checked)
             CapsuleSettings.APP_WHITELIST_ENABLED -> current.copy(appWhitelistEnabled = checked)

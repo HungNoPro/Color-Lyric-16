@@ -59,7 +59,7 @@ internal object OnlineLyricFetcher {
                         obj.optBoolean("trueWordSync", false)
                     } else {
                         val low = src.lowercase(Locale.ROOT)
-                        low == "apple-music" || low == "better-lyrics" || low == "kugou-krc" || low.startsWith("lyricsplus")
+                        low == "apple-music" || low == "better-lyrics" || low == "kugou-krc" || low == "netease-yrc" || low.startsWith("lyricsplus")
                     }
                     return FetchedPayload(src, obj.getString("payload"), isTrueWordSync = trueWord)
                 }
@@ -72,8 +72,10 @@ internal object OnlineLyricFetcher {
             val wordSyncFirst = listOf<Pair<String, () -> FetchedPayload?>>(
                 "APPLE_MUSIC" to { tryAppleMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "BETTER_LYRICS" to { tryBetterLyrics(rawTitle, cleanTitle, rawArtist, durationMs) },
-                "LRCLIB" to { tryLrclib(rawTitle, cleanTitle, rawArtist, durationMs) },
+                "NETEASE" to { tryNetease(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "KUGOU" to { tryKugou(rawTitle, cleanTitle, rawArtist, durationMs) },
+                "QQ_MUSIC" to { tryQqMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
+                "LRCLIB" to { tryLrclib(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "LYRICS_OVH" to { tryLyricsOvh(rawTitle, cleanTitle, rawArtist, durationMs) },
             )
             val preferred = wordSyncFirst.filter { it.first == sourceMode }
@@ -172,7 +174,9 @@ internal object OnlineLyricFetcher {
                 batchIndices.add(idx)
                 cursor++
             }
-            val translatedBatch = translateBlockGoogle(batchText.toString(), targetLang) ?: continue
+            val translatedBatch = translateBlockGoogle(batchText.toString(), targetLang)
+                ?: translateBlockEdge(batchText.toString(), targetLang)
+                ?: continue
             val split = translatedBatch.split('\n')
             for (i in batchIndices.indices) {
                 val tr = split.getOrNull(i)?.trim().orEmpty()
@@ -201,8 +205,10 @@ internal object OnlineLyricFetcher {
         val tasks = listOf<Pair<String, () -> FetchedPayload?>>(
             "lyricsplus" to { tryLyricsPlus(rawTitle, cleanTitle, artist, durationMs) },
             "lossless" to { tryLossless(rawTitle, cleanTitle, artist, durationMs) },
+            "netease" to { tryNetease(rawTitle, cleanTitle, artist, durationMs) },
             "kugou" to { tryKugou(rawTitle, cleanTitle, artist, durationMs) },
             "better-lyrics" to { tryBetterLyrics(rawTitle, cleanTitle, artist, durationMs) },
+            "qq-music" to { tryQqMusic(rawTitle, cleanTitle, artist, durationMs) },
             "lrclib" to { tryLrclib(rawTitle, cleanTitle, artist, durationMs) },
         )
         val futures: List<Pair<String, Future<FetchedPayload?>>> = tasks.map { (name, fn) ->
@@ -604,6 +610,145 @@ internal object OnlineLyricFetcher {
         return out.toString()
     }
 
+    // 3b. NetEase Cloud Music (prefers YRC true word-by-word, falls back to LRC)
+    private fun tryNetease(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
+        return try {
+            val primaryArtist = primaryArtistName(artist)
+            val kw = if (primaryArtist.isNotBlank()) "$cleanTitle $primaryArtist" else cleanTitle
+            val form = "s=${enc(kw)}&type=1&offset=0&limit=5"
+            val headers = mapOf(
+                "Referer" to "https://music.163.com/",
+                "Cookie" to "appver=2.0.2",
+            )
+            val searchBody = httpPostFormWithHeaders("https://music.163.com/api/cloudsearch/pc", form, headers)
+                ?: return null
+            val songs = JSONObject(searchBody).optJSONObject("result")?.optJSONArray("songs") ?: return null
+            if (songs.length() == 0) return null
+
+            var bestId = 0L
+            var bestScore = Long.MAX_VALUE
+            for (i in 0 until songs.length()) {
+                val s = songs.optJSONObject(i) ?: continue
+                val id = s.optLong("id", 0L)
+                if (id <= 0L) continue
+                val dt = s.optLong("dt", 0L)
+                val diff = if (durationMs > 0L && dt > 0L) abs(dt - durationMs) else i * 5_000L
+                if (diff < bestScore) {
+                    bestScore = diff
+                    bestId = id
+                }
+            }
+            if (bestId <= 0L) return null
+
+            val lrcUrl = "https://music.163.com/api/song/lyric?id=$bestId&lv=1&tv=1&yv=1"
+            val lrcBody = httpGetWithHeaders(lrcUrl, mapOf("Referer" to "https://music.163.com/")) ?: return null
+            val root = JSONObject(lrcBody)
+            val yrcRaw = root.optJSONObject("yrc")?.optString("lyric").orEmpty()
+            if (yrcRaw.isNotBlank()) {
+                val elrc = yrcToEnhancedLrc(yrcRaw)
+                if (elrc.contains(ANGLE_TS_REGEX)) {
+                    Log.i(TAG, "Fetched YRC word-sync lyrics from NetEase (id=$bestId, ${elrc.length} chars)")
+                    return FetchedPayload("netease-yrc", buildLrcPayload(rawTitle, artist, elrc, durationMs), isTrueWordSync = true)
+                }
+            }
+            val lrcRaw = root.optJSONObject("lrc")?.optString("lyric").orEmpty()
+            if (lrcRaw.contains("[") && lrcRaw.contains("]")) {
+                Log.i(TAG, "Fetched LRC lyrics from NetEase (id=$bestId, ${lrcRaw.length} chars)")
+                return FetchedPayload("netease", buildLrcPayload(rawTitle, artist, lrcRaw, durationMs))
+            }
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "NetEase failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun yrcToEnhancedLrc(yrc: String): String {
+        val lineRegex = Regex("""^\[(\d+),(\d+)](.*)$""")
+        val wordRegex = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
+        val out = StringBuilder()
+        for (rawLine in yrc.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("{")) continue
+            val lm = lineRegex.matchEntire(trimmed) ?: continue
+            val lineStart = lm.groupValues[1].toLongOrNull() ?: continue
+            val lineDur = lm.groupValues[2].toLongOrNull() ?: 0L
+            val body = lm.groupValues[3]
+            val pieces = wordRegex.findAll(body).toList()
+            if (pieces.isEmpty()) continue
+            val row = StringBuilder()
+            var lastEnd = lineStart
+            for (j in pieces.indices) {
+                val m = pieces[j]
+                val wStart = m.groupValues[1].toLongOrNull() ?: continue
+                val wDur = m.groupValues[2].toLongOrNull() ?: 0L
+                val tok = m.groupValues[3]
+                if (tok.isEmpty()) continue
+                val wEnd = wStart + wDur
+                row.append(formatAngleTime(wStart)).append(tok)
+                val nextStart = pieces.getOrNull(j + 1)?.groupValues?.get(1)?.toLongOrNull()
+                if (nextStart != null && wEnd + 60L < nextStart) {
+                    row.append(formatAngleTime(wEnd))
+                }
+                if (wEnd > lastEnd) lastEnd = wEnd
+            }
+            if (row.isNotEmpty()) {
+                val finalEnd = maxOf(lineStart + lineDur, lastEnd)
+                out.append(formatLrcTime(lineStart)).append(row)
+                if (finalEnd > lineStart) out.append(formatAngleTime(finalEnd))
+                out.append('\n')
+            }
+        }
+        return out.toString()
+    }
+
+    // 3c. QQ Music (synced LRC, fast & unblocked in Mainland China)
+    private fun tryQqMusic(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
+        return try {
+            val primaryArtist = primaryArtistName(artist)
+            val kw = if (primaryArtist.isNotBlank()) "$cleanTitle $primaryArtist" else cleanTitle
+            val headers = mapOf("Referer" to "https://y.qq.com/")
+            val searchUrl = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${enc(kw)}&p=1&n=5&format=json"
+            val searchBody = httpGetWithHeaders(searchUrl, headers) ?: return null
+            val list = JSONObject(searchBody)
+                .optJSONObject("data")
+                ?.optJSONObject("song")
+                ?.optJSONArray("list")
+                ?: return null
+            if (list.length() == 0) return null
+
+            var bestMid: String? = null
+            var bestScore = Long.MAX_VALUE
+            for (i in 0 until list.length()) {
+                val item = list.optJSONObject(i) ?: continue
+                val mid = item.optString("songmid").takeIf { it.isNotBlank() } ?: continue
+                val durMs = item.optLong("interval", 0L) * 1000L
+                val diff = if (durationMs > 0L && durMs > 0L) abs(durMs - durationMs) else i * 5_000L
+                if (diff < bestScore) {
+                    bestScore = diff
+                    bestMid = mid
+                }
+            }
+            val mid = bestMid ?: return null
+            val lrcUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${enc(mid)}&format=json&nobase64=1"
+            val lrcBody = httpGetWithHeaders(lrcUrl, headers) ?: return null
+            val rawLrc = JSONObject(lrcBody).optString("lyric")
+            val lrc = decodeNumericEntities(decodeXmlEntities(rawLrc))
+            if (!lrc.contains("[") || !lrc.contains("]")) return null
+            Log.i(TAG, "Fetched LRC lyrics from QQ Music (mid=$mid, ${lrc.length} chars)")
+            FetchedPayload("qq-music", buildLrcPayload(rawTitle, artist, lrc, durationMs))
+        } catch (e: Exception) {
+            Log.w(TAG, "QQ Music failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun decodeNumericEntities(s: String): String =
+        Regex("""&#(\d+);""").replace(s) { m ->
+            val code = m.groupValues[1].toIntOrNull()
+            if (code != null && code in 1..0xFFFF) code.toChar().toString() else m.value
+        }
+
     // 4. lyrics.ovh (plain text fallback)
     private fun tryLyricsOvh(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
         if (artist.isBlank()) return null
@@ -647,6 +792,64 @@ internal object OnlineLyricFetcher {
             out.toString().takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             Log.w(TAG, "Google Translate failed: ${e.message}")
+            null
+        }
+    }
+
+    @Volatile
+    private var cachedEdgeToken: String? = null
+    @Volatile
+    private var cachedEdgeTokenExpMs: Long = 0L
+
+    private fun fetchEdgeTranslateToken(): String? {
+        val now = System.currentTimeMillis()
+        cachedEdgeToken?.takeIf { now < cachedEdgeTokenExpMs }?.let { return it }
+        return try {
+            val body = httpGet("https://edge.microsoft.com/translate/auth")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return null
+            cachedEdgeToken = body
+            cachedEdgeTokenExpMs = now + 8L * 60_000L
+            body
+        } catch (e: Exception) {
+            Log.w(TAG, "Edge Translate auth failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun translateBlockEdge(text: String, targetLang: String): String? {
+        return try {
+            val token = fetchEdgeTranslateToken() ?: return null
+            val edgeLang = when (targetLang.lowercase(Locale.ROOT)) {
+                "zh-cn", "zh_cn", "zh" -> "zh-Hans"
+                "zh-tw", "zh_tw", "zh-hk" -> "zh-Hant"
+                "in" -> "id"
+                "iw" -> "he"
+                "tl" -> "fil"
+                "no" -> "nb"
+                else -> targetLang
+            }
+            val url = URL("https://api-edge.cognitive.microsofttranslator.com/translate?from=&to=${enc(edgeLang)}&api-version=3.0&includeSentenceLength=false")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+            val payload = JSONArray().put(JSONObject().put("Text", text)).toString()
+            conn.outputStream.use { it.write(payload.toByteArray(StandardCharsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) {
+                if (conn.responseCode == 401 || conn.responseCode == 403) cachedEdgeTokenExpMs = 0L
+                return null
+            }
+            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            val arr = JSONArray(body)
+            val translations = arr.optJSONObject(0)?.optJSONArray("translations") ?: return null
+            translations.optJSONObject(0)?.optString("text")?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Edge Translate failed: ${e.message}")
             null
         }
     }
@@ -1115,6 +1318,26 @@ internal object OnlineLyricFetcher {
             extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         return try {
+            if (conn.responseCode !in 200..299) null
+            else conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun httpPostFormWithHeaders(urlStr: String, formBody: String, extraHeaders: Map<String, String>): String? {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            conn.outputStream.use { it.write(formBody.toByteArray(StandardCharsets.UTF_8)) }
             if (conn.responseCode !in 200..299) null
             else conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
         } finally {

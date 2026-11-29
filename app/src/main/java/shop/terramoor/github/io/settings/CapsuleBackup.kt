@@ -38,6 +38,7 @@ internal object CapsuleBackup {
             .put(CapsuleSettings.AUTO_TRANSLATE_VI, settings.autoTranslateVi)
             .put(CapsuleSettings.TRANSLATE_TARGET_LANG, settings.translateTargetLang.name)
             .put(CapsuleSettings.LOCKSCREEN_BRIDGE, settings.lockscreenBridge)
+            .put(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, settings.lockscreenLyricArea)
             .put(CapsuleSettings.AOD_UNLOCK_WHITELIST, settings.aodUnlockWhitelist)
             .put(CapsuleSettings.AUTO_CLEAR_CACHE, settings.autoClearCache)
             .put(CapsuleSettings.APP_WHITELIST_ENABLED, settings.appWhitelistEnabled)
@@ -106,6 +107,7 @@ internal object CapsuleBackup {
             translateTargetLang = data.optString(CapsuleSettings.TRANSLATE_TARGET_LANG, "")
                 .let { name -> TranslateTargetLang.entries.firstOrNull { it.name == name } ?: lyrics.translateTargetLang },
             lockscreenBridge = if (data.has(CapsuleSettings.LOCKSCREEN_BRIDGE)) data.optBoolean(CapsuleSettings.LOCKSCREEN_BRIDGE, lyrics.lockscreenBridge) else lyrics.lockscreenBridge,
+            lockscreenLyricArea = if (data.has(CapsuleSettings.LOCKSCREEN_LYRIC_AREA)) data.optBoolean(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, lyrics.lockscreenLyricArea) else lyrics.lockscreenLyricArea,
             aodUnlockWhitelist = if (data.has(CapsuleSettings.AOD_UNLOCK_WHITELIST)) data.optBoolean(CapsuleSettings.AOD_UNLOCK_WHITELIST, lyrics.aodUnlockWhitelist) else lyrics.aodUnlockWhitelist,
             autoClearCache = if (data.has(CapsuleSettings.AUTO_CLEAR_CACHE)) data.optBoolean(CapsuleSettings.AUTO_CLEAR_CACHE, lyrics.autoClearCache) else lyrics.autoClearCache,
             appWhitelistEnabled = if (data.has(CapsuleSettings.APP_WHITELIST_ENABLED)) data.optBoolean(CapsuleSettings.APP_WHITELIST_ENABLED, lyrics.appWhitelistEnabled) else lyrics.appWhitelistEnabled,
@@ -155,6 +157,7 @@ internal fun SharedPreferences.Editor.writeSettings(settings: CapsuleSettings) {
     putBoolean(CapsuleSettings.AUTO_TRANSLATE_VI, settings.autoTranslateVi)
     putString(CapsuleSettings.TRANSLATE_TARGET_LANG, settings.translateTargetLang.name)
     putBoolean(CapsuleSettings.LOCKSCREEN_BRIDGE, settings.lockscreenBridge)
+    putBoolean(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, settings.lockscreenLyricArea)
     putBoolean(CapsuleSettings.AOD_UNLOCK_WHITELIST, settings.aodUnlockWhitelist)
     remove("prevent_capsule_collapse")
     putBoolean(CapsuleSettings.AUTO_CLEAR_CACHE, settings.autoClearCache)

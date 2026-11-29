@@ -117,6 +117,8 @@
     <string name="provider_installed">Đã cài đặt</string>
     <string name="provider_download">Tải xuống</string>
     <string name="provider_not_checked">Chưa kiểm tra</string>
+    <string name="first_launch_restart_title">Khởi động lại Giao diện hệ thống</string>
+    <string name="first_launch_restart_message">Bạn nên khởi động lại Giao diện hệ thống để mô-đun có thể hoạt động.</string>
     <string name="provider_check_enable">Kiểm tra nhà cung cấp lời bài hát</string>
     <string name="provider_check_explanation">Cho phép Color lyric kiểm tra Bridge và Universal Player Provider đã được cài đặt chưa? Việc kiểm tra chỉ diễn ra trên thiết bị này.</string>
     <string name="provider_check_allow">Cho phép</string>
@@ -195,6 +197,8 @@
     <string name="hook_inactive">Chưa hoạt động</string>
     <string name="lockscreen_bridge">Cầu nối lời Màn hình khoá &amp; AOD</string>
     <string name="lockscreen_bridge_summary">Bơm lời bài hát trực tiếp vào màn hình khoá &amp; AOD gốc của ColorOS 16</string>
+    <string name="lockscreen_lyric_area">Khu vực lời riêng trên Màn hình khóa</string>
+    <string name="lockscreen_lyric_area_summary">Mở rộng đáy khung phát nhạc màn hình khóa để hiển thị lời bài hát trực tiếp</string>
     <string name="aod_unlock_whitelist">Mở khoá whitelist AOD</string>
     <string name="aod_unlock_whitelist_summary">Cho phép mọi trình phát nhạc hiển thị trên AOD (bỏ giới hạn chỉ Spotify)</string>
     <string name="prevent_capsule_collapse">Chặn tự thu nhỏ viên nang</string>

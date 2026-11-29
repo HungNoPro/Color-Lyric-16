@@ -124,6 +124,8 @@
     <string name="provider_installed">Installed</string>
     <string name="provider_download">Download</string>
     <string name="provider_not_checked">Not checked</string>
+    <string name="first_launch_restart_title">Restart System UI</string>
+    <string name="first_launch_restart_message">Restart System UI so the module can start working.</string>
     <string name="provider_check_enable">Check lyric providers</string>
     <string name="provider_check_explanation">Allow Color lyric to check whether Bridge and Universal Player Provider are installed? The check stays on this device.</string>
     <string name="provider_check_allow">Allow</string>
@@ -197,6 +199,8 @@
     <string name="source_better_lyrics" translatable="false">Better Lyrics</string>
     <string name="source_lrclib" translatable="false">LRCLIB</string>
     <string name="source_kugou" translatable="false">Kugou</string>
+    <string name="source_qq_music" translatable="false">QQ Music</string>
+    <string name="source_netease" translatable="false">NetEase Cloud Music</string>
     <string name="source_lyrics_ovh" translatable="false">lyrics.ovh</string>
     <string name="source_external_only">Player / External module</string>
     <string name="auto_translate_vi">Auto-translate lyrics</string>
@@ -217,6 +221,8 @@
     <string name="hook_inactive">Inactive</string>
     <string name="lockscreen_bridge">Lock screen &amp; AOD lyrics bridge</string>
     <string name="lockscreen_bridge_summary">Inject built-in lyrics into ColorOS 16 lock screen &amp; AOD</string>
+    <string name="lockscreen_lyric_area">Lock screen lyrics area</string>
+    <string name="lockscreen_lyric_area_summary">Expand the lock screen media card with a dedicated live lyrics strip</string>
     <string name="aod_unlock_whitelist">Unlock AOD player whitelist</string>
     <string name="aod_unlock_whitelist_summary">Allow all music players on AOD (removes Spotify-only limit)</string>
     <string name="prevent_capsule_collapse">Prevent capsule auto-shrink</string>

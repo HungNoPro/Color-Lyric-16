@@ -492,11 +492,16 @@ class SettingsActivity : ComponentActivity() {
                 val result = SystemUiRestart.request()
                 app.diagnostics.note("SystemUI restart result: $result")
                 if (result == SystemUiRestart.Result.RESTARTED) app.restartReminder.systemUiRestarted(appliedRevision)
-                notify(when (result) {
-                    SystemUiRestart.Result.RESTARTED -> R.string.restart_system_ui_completed
-                    SystemUiRestart.Result.ROOT_REQUIRED -> R.string.restart_system_ui_root_required
-                    SystemUiRestart.Result.FAILED -> R.string.restart_system_ui_failed
-                })
+                val toastDuration = if (result == SystemUiRestart.Result.ROOT_REQUIRED) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                Toast.makeText(
+                    this@SettingsActivity,
+                    when (result) {
+                        SystemUiRestart.Result.RESTARTED -> R.string.restart_system_ui_completed
+                        SystemUiRestart.Result.ROOT_REQUIRED -> R.string.restart_system_ui_root_required
+                        SystemUiRestart.Result.FAILED -> R.string.restart_system_ui_failed
+                    },
+                    toastDuration,
+                ).show()
             } finally {
                 restartBusy = false
             }
@@ -563,10 +568,18 @@ private fun SettingsPage(
         }
     }
     if (showProviderPrompt) {
-        ProviderCheckDialog { allowed ->
-            showProviderPrompt = false
-            setProviderCheck(allowed)
-        }
+        FirstLaunchRestartDialog(
+            restartBusy = restartBusy,
+            onDismiss = {
+                showProviderPrompt = false
+                setProviderCheck(false)
+            },
+            onRestart = {
+                showProviderPrompt = false
+                setProviderCheck(true)
+                onRestartSystemUi()
+            },
+        )
     }
     if (showRestartConfirmation) {
         val dark = isSystemInDarkTheme()
@@ -894,13 +907,13 @@ private fun UpdateAvailableDialog(
     when (downloadState) {
         GitHubUpdates.DownloadState.Idle -> {
             val header = stringResource(R.string.update_dialog_message, release.tag, currentVersion)
-            val body = if (release.releaseNotes.isNotBlank()) "$header\n\n${release.releaseNotes}" else header
+            val formattedNotes = remember(release.releaseNotes) { formatReleaseNotesMarkdown(release.releaseNotes) }
             CouiDialog(
                 onDismissRequest = onDismiss,
                 dark = dark,
                 placement = CouiDialogPlacement.Center,
                 title = stringResource(R.string.update_dialog_title),
-                message = body,
+                message = if (formattedNotes.isEmpty()) header else null,
                 material = material,
                 backdrop = backdrop,
                 dismissAction = CouiDialogAction(
@@ -919,7 +932,29 @@ private fun UpdateAvailableDialog(
                         onStartDownload()
                     },
                 ),
-            )
+            ) {
+                if (formattedNotes.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = header,
+                            color = COUITheme.colorScheme.onSurfaceSecondary,
+                            style = COUITheme.textStyles.body2,
+                        )
+                        Text(
+                            text = formattedNotes,
+                            color = COUITheme.colorScheme.onSurface,
+                            style = COUITheme.textStyles.body2,
+                        )
+                    }
+                }
+            }
         }
         is GitHubUpdates.DownloadState.Downloading -> {
             val downloadedText = Formatter.formatShortFileSize(context, downloadState.downloadedBytes)
@@ -1030,21 +1065,87 @@ private fun UpdateAvailableDialog(
     }
 }
 
+private fun formatReleaseNotesMarkdown(raw: String): androidx.compose.ui.text.AnnotatedString {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return androidx.compose.ui.text.AnnotatedString("")
+    val linkRegex = Regex("""\[([^\]]+)]\([^)]+\)""")
+    val inlineTokenRegex = Regex("""\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*([^*]+)\*""")
+    return androidx.compose.ui.text.buildAnnotatedString {
+        var emittedLines = 0
+        for (rawLine in trimmed.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) {
+                if (emittedLines > 0) append('\n')
+                continue
+            }
+            if (line.matches(Regex("""^[-*_]{3,}$"""))) continue
+            if (emittedLines > 0) append('\n')
+            emittedLines++
+
+            val headingMatch = Regex("""^#{1,6}\s+(.*)$""").matchEntire(line)
+            if (headingMatch != null) {
+                val headingText = linkRegex.replace(headingMatch.groupValues[1].trim(), "$1")
+                    .replace("**", "").replace("__", "").replace("`", "")
+                pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold))
+                append(headingText)
+                pop()
+                continue
+            }
+
+            val bulletMatch = Regex("""^[-*+]\s+(.*)$""").matchEntire(line)
+            val content = linkRegex.replace(bulletMatch?.groupValues?.get(1)?.trim() ?: line, "$1")
+            if (bulletMatch != null) append("• ")
+
+            var cursor = 0
+            for (m in inlineTokenRegex.findAll(content)) {
+                if (m.range.first > cursor) append(content.substring(cursor, m.range.first))
+                val bold = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                val code = m.groupValues[3]
+                val italic = m.groupValues[4]
+                when {
+                    bold.isNotEmpty() -> {
+                        pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold))
+                        append(bold)
+                        pop()
+                    }
+                    code.isNotEmpty() -> {
+                        pushStyle(androidx.compose.ui.text.SpanStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace))
+                        append(code)
+                        pop()
+                    }
+                    italic.isNotEmpty() -> {
+                        pushStyle(androidx.compose.ui.text.SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic))
+                        append(italic)
+                        pop()
+                    }
+                }
+                cursor = m.range.last + 1
+            }
+            if (cursor < content.length) append(content.substring(cursor))
+        }
+    }
+}
+
 @Composable
-private fun ProviderCheckDialog(onDecision: (Boolean) -> Unit) {
+private fun FirstLaunchRestartDialog(
+    restartBusy: Boolean,
+    onDismiss: () -> Unit,
+    onRestart: () -> Unit,
+) {
     val dark = isSystemInDarkTheme()
     CouiDialog(
-        onDismissRequest = { onDecision(false) },
+        onDismissRequest = onDismiss,
         dark = dark,
         placement = CouiDialogPlacement.Center,
-        title = stringResource(R.string.provider_check_enable),
-        message = stringResource(R.string.provider_check_explanation),
-        dismissAction = CouiDialogAction(stringResource(R.string.provider_check_later), onClick = { onDecision(false) }),
+        title = stringResource(R.string.first_launch_restart_title),
+        message = stringResource(R.string.first_launch_restart_message),
+        dismissAction = CouiDialogAction(stringResource(R.string.provider_check_later), onClick = onDismiss),
         confirmAction = CouiDialogAction(
-            text = stringResource(R.string.provider_check_allow),
+            text = stringResource(R.string.restart_system_ui_confirm),
+            enabled = !restartBusy,
             style = CouiDialogActionStyle.Primary,
             colors = CouiDialogDefaults.primaryActionColors(CouiTheme.colorSchemeFor(dark).accent),
-            onClick = { onDecision(true) },
+            onClick = onRestart,
         ),
     )
 }
@@ -1130,28 +1231,30 @@ private fun HomePage(
                 R.string.hook_status_lockscreen to (ready && hookStatus.lockscreen),
                 R.string.hook_status_aod to (ready && hookStatus.aod),
             )
-            hookRows.forEach { (labelRes, active) ->
-                HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
-                BasicComponent(
-                    title = stringResource(labelRes),
-                    endActions = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = stringResource(if (active) R.string.hook_active else R.string.hook_inactive),
-                                color = if (active) installedColor() else COUITheme.colorScheme.onSurfaceVariantSummary,
-                                style = COUITheme.textStyles.body2,
-                            )
-                            Icon(
-                                painterResource(if (active) R.drawable.ic_status_check else R.drawable.ic_status_cross),
-                                contentDescription = null,
-                                tint = if (active) installedColor() else unavailableColor(),
-                            )
-                        }
-                    },
-                )
+            if (!hookRows.all { it.second }) {
+                hookRows.forEach { (labelRes, active) ->
+                    HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+                    BasicComponent(
+                        title = stringResource(labelRes),
+                        endActions = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(if (active) R.string.hook_active else R.string.hook_inactive),
+                                    color = if (active) installedColor() else COUITheme.colorScheme.onSurfaceVariantSummary,
+                                    style = COUITheme.textStyles.body2,
+                                )
+                                Icon(
+                                    painterResource(if (active) R.drawable.ic_status_check else R.drawable.ic_status_cross),
+                                    contentDescription = null,
+                                    tint = if (active) installedColor() else unavailableColor(),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
         SettingsGroup(stringResource(R.string.section_capsule)) {
@@ -1209,6 +1312,14 @@ private fun HomePage(
             )
             HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
             TactileSwitchPreference(
+                checked = state.settings.lockscreenLyricArea,
+                onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, it) },
+                title = stringResource(R.string.lockscreen_lyric_area),
+                summary = stringResource(R.string.lockscreen_lyric_area_summary),
+                enabled = ready && state.settings.enabled,
+            )
+            HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+            TactileSwitchPreference(
                 checked = state.settings.aodUnlockWhitelist,
                 onCheckedChange = { app.set(CapsuleSettings.AOD_UNLOCK_WHITELIST, it) },
                 title = stringResource(R.string.aod_unlock_whitelist),
@@ -1237,6 +1348,8 @@ private fun LyricsPage(
         LyricSourceMode.BETTER_LYRICS to stringResource(R.string.source_better_lyrics),
         LyricSourceMode.LRCLIB to stringResource(R.string.source_lrclib),
         LyricSourceMode.KUGOU to stringResource(R.string.source_kugou),
+        LyricSourceMode.QQ_MUSIC to stringResource(R.string.source_qq_music),
+        LyricSourceMode.NETEASE to stringResource(R.string.source_netease),
         LyricSourceMode.LYRICS_OVH to stringResource(R.string.source_lyrics_ovh),
         LyricSourceMode.EXTERNAL_ONLY to stringResource(R.string.source_external_only),
     )
@@ -1246,25 +1359,30 @@ private fun LyricsPage(
     }
     val selectedLangIndex = langOptions.indexOfFirst { it.first == state.settings.translateTargetLang }.coerceAtLeast(0)
     var cacheStats by remember {
-        mutableStateOf(shop.terramoor.github.io.lyrics.OnlineLyricFetcher.cacheStats(context))
+        mutableStateOf(shop.terramoor.github.io.lyrics.OnlineLyricFetcher.CacheStats(0, 0L))
     }
     var nowPlaying by remember {
         mutableStateOf(shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlaying(context))
     }
-    var nowPlayingCover by remember {
-        mutableStateOf(shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingCover(context)?.asImageBitmap())
+    val nowPlayingCover by produceState<ImageBitmap?>(initialValue = null, nowPlaying.title, nowPlaying.coverRev) {
+        value = if (nowPlaying.title.isBlank() || nowPlaying.coverRev == 0L) null
+        else withContext(Dispatchers.IO) {
+            shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingCover(context)?.asImageBitmap()
+        }
+    }
+    LaunchedEffect(context) {
+        cacheStats = withContext(Dispatchers.IO) {
+            shop.terramoor.github.io.lyrics.OnlineLyricFetcher.cacheStats(context)
+        }
     }
     DisposableEffect(context) {
         val prefs = context.getSharedPreferences(
             shop.terramoor.github.io.lyrics.LyricBridgeProvider.NOW_PLAYING_PREFS,
             android.content.Context.MODE_PRIVATE,
         )
-        cacheStats = shop.terramoor.github.io.lyrics.OnlineLyricFetcher.cacheStats(context)
         nowPlaying = shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlaying(context)
-        nowPlayingCover = shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingCover(context)?.asImageBitmap()
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             nowPlaying = shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlaying(context)
-            nowPlayingCover = shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingCover(context)?.asImageBitmap()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -1636,8 +1754,15 @@ private fun FullLyricsDialog(
     val dark = isSystemInDarkTheme()
     val accent = CouiTheme.colorSchemeFor(dark).accent
     val haptic = rememberCouiHaptic()
-    val lines = remember(nowPlaying.title, nowPlaying.artist, nowPlaying.source, nowPlaying.updatedAt) {
-        shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingLyrics(context)
+    val lines by produceState<List<shop.terramoor.github.io.lyrics.LyricBridgeProvider.Companion.NowPlayingLyricLine>>(
+        initialValue = emptyList(),
+        nowPlaying.title,
+        nowPlaying.artist,
+        nowPlaying.lyricsRev,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingLyrics(context)
+        }
     }
     val sourceLabel = formatNowPlayingSource(nowPlaying.source)
     CouiDialog(

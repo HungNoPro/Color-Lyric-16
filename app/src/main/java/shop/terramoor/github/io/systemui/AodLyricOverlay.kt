@@ -246,6 +246,9 @@ internal class AodLyricOverlay(
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(0f, 1.15f)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+            }
         }
         val translation = TextView(context).apply {
             gravity = Gravity.START
@@ -256,6 +259,9 @@ internal class AodLyricOverlay(
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(0f, 1.12f)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+            }
             visibility = View.GONE
         }
         val next = TextView(context).apply {
@@ -267,6 +273,9 @@ internal class AodLyricOverlay(
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(0f, 1.1f)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+            }
             visibility = View.GONE
         }
 
@@ -310,7 +319,7 @@ internal class AodLyricOverlay(
         val root = LinearLayout(context).apply {
             tag = OVERLAY_TAG
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             setPadding(padH, padTop, padH, padBottom)
             isClickable = false
             isFocusable = false
@@ -331,7 +340,8 @@ internal class AodLyricOverlay(
                 stage,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    0,
+                    1f,
                 ),
             )
         }
@@ -507,6 +517,7 @@ internal class AodLyricOverlay(
             if (mainView?.visibility != View.GONE) mainView?.visibility = View.GONE
             if (translationView?.visibility != View.GONE) translationView?.visibility = View.GONE
             if (nextView?.visibility != View.GONE) nextView?.visibility = View.GONE
+            lyricStage?.let { if (it.translationX != 0f) it.translationX = 0f }
         } else {
             dotsView?.let { dv ->
                 dv.stopWave()
@@ -518,6 +529,16 @@ internal class AodLyricOverlay(
             }
             applyOptionalText(translationView, cleanTranslation)
             applyOptionalText(nextView, cleanNext)
+            lyricStage?.let { st ->
+                val availW = (st.width - st.paddingLeft - st.paddingRight).takeIf { it > 0 }
+                    ?: (host.width - (8f * host.resources.displayMetrics.density).toInt()).coerceAtLeast(1)
+                val mainW = if (cleanMain != null) mainView?.paint?.measureText(cleanMain) ?: 0f else 0f
+                val trW = if (cleanTranslation != null) translationView?.paint?.measureText(cleanTranslation) ?: 0f else 0f
+                val nextW = if (cleanNext != null) nextView?.paint?.measureText(cleanNext) ?: 0f else 0f
+                val maxLineW = maxOf(mainW, trW, nextW)
+                val targetTx = if (maxLineW in 1f..availW.toFloat()) ((availW - maxLineW) * 0.5f) else 0f
+                if (st.translationX != targetTx) st.translationX = targetTx
+            }
         }
 
         if (root.visibility != View.VISIBLE) {
@@ -594,6 +615,7 @@ internal class AodLyricOverlay(
         val host = hostRef.get() ?: return
         lyricStage?.animate()?.cancel()
         lyricStage?.alpha = 1f
+        lyricStage?.translationX = 0f
         lyricStage?.translationY = 0f
         overlayRoot?.visibility = View.GONE
         restoreHostDimensions(host)

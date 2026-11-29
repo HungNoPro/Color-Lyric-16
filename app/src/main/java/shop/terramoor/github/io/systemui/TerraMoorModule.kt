@@ -271,11 +271,45 @@ class TerraMoorModule : XposedModule() {
                     res
                 }.also { runtime.aodHooked = true }
             }
+            installOptional(hooks, "Lockscreen media card lyrics area hook") {
+                val rowCls = param.classLoader.loadClass("com.oplus.systemui.statusbar.notification.customcard.OplusCustomRow")
+                val onMeasureMethod = findMethodInHierarchy(
+                    rowCls,
+                    "onMeasure",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                ) ?: throw NativeContract.Mismatch("missing OplusCustomRow.onMeasure")
+                val onLayoutMethod = findMethodInHierarchy(
+                    rowCls,
+                    "onLayout",
+                    Boolean::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                )
+                if (onLayoutMethod != null) {
+                    hooks += after(onLayoutMethod) { instance, _, _ ->
+                        if (rowCls.isInstance(instance)) {
+                            (instance as? android.view.ViewGroup)?.let(runtime::onLockscreenMediaRowLayout)
+                        }
+                    }
+                }
+                after(onMeasureMethod) { instance, _, _ ->
+                    if (rowCls.isInstance(instance)) {
+                        (instance as? android.view.ViewGroup)?.let(runtime::onLockscreenMediaRowMeasured)
+                    }
+                }
+            }
             installOptional(hooks, "Lockscreen Seedling LyricData.getEnabledNotification hook") {
                 val seedlingLyricCls = param.classLoader.loadClass("com.oplus.systemui.seedlingservice.mediaControl.LyricData")
                 val getNotif = seedlingLyricCls.getDeclaredMethod("getEnabledNotification")
                 hook(getNotif).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                    if (runtime.isLockscreenBridgeEnabled()) true else chain.proceed()
+                    when {
+                        runtime.isLockscreenLyricAreaEnabled() -> false
+                        runtime.isLockscreenBridgeEnabled() -> true
+                        else -> chain.proceed()
+                    }
                 }
             }
             journal.note("Hook status: fluidCloud=${runtime.fluidCloudHooked}, lockscreen=${runtime.lockscreenHooked}, aod=${runtime.aodHooked}")
@@ -425,6 +459,16 @@ class TerraMoorModule : XposedModule() {
             if (!isExpectedFailure(failure)) throw failure
             report("Optional media close geometry hooks", failure)
         }
+    }
+
+    private fun findMethodInHierarchy(cls: Class<*>, name: String, vararg params: Class<*>?): Method? {
+        var cur: Class<*>? = cls
+        val resolvedParams = params.filterNotNull().toTypedArray()
+        while (cur != null) {
+            runCatching { return cur.getDeclaredMethod(name, *resolvedParams) }
+            cur = cur.superclass
+        }
+        return null
     }
 
     private inline fun installOptional(hooks: MutableList<HookHandle>, feature: String, install: () -> HookHandle) {

@@ -63,6 +63,7 @@ internal class CapsuleRuntime(
     private var aodTitleView = WeakReference<android.widget.TextView>(null)
     private var aodArtistView = WeakReference<android.widget.TextView>(null)
     private val aodOverlay = AodLyricOverlay { onMain("AOD attached") { renderAodOnly() } }
+    private val lockscreenOverlay = LockscreenLyricOverlay()
     private val vocalTracker = VocalEnergyTracker()
     private var preferences: SharedPreferences? = null
     private var preferenceAttempts = 0
@@ -161,9 +162,13 @@ internal class CapsuleRuntime(
         if (!settings.enabled) {
             vocalTracker.setActive(false)
             aodOverlay.restoreNative()
+            lockscreenOverlay.clear()
             stopObservation()
             setStatus("Lyrics disabled")
             return
+        }
+        if (!settings.lockscreenLyricArea) {
+            lockscreenOverlay.clear()
         }
         if (!settings.interpolateWordLyrics) {
             vocalTracker.setActive(false)
@@ -184,6 +189,16 @@ internal class CapsuleRuntime(
     }
 
     fun isLockscreenBridgeEnabled(): Boolean = settings.enabled && settings.lockscreenBridge
+
+    fun isLockscreenLyricAreaEnabled(): Boolean = settings.enabled && settings.lockscreenLyricArea
+
+    fun onLockscreenMediaRowMeasured(row: ViewGroup) {
+        lockscreenOverlay.onCustomRowMeasured(row)
+    }
+
+    fun onLockscreenMediaRowLayout(row: ViewGroup) {
+        lockscreenOverlay.onCustomRowLayout(row)
+    }
 
     fun isAodWhitelistUnlocked(): Boolean = settings.enabled && settings.aodUnlockWhitelist
 
@@ -262,6 +277,10 @@ internal class CapsuleRuntime(
             positionMs = positionMs,
             nextLineDelayMs = nextLineDelayMs,
         )
+        val lsEnabled = settings.enabled && settings.lockscreenLyricArea && watch != null && !watch.isStopped
+        val lsMain = mainText?.trim()?.takeIf { it.isNotEmpty() } ?: if (countdown != null) "•••" else null
+        val lsSub = if (mainText != null) (translationText?.trim()?.takeIf { it.isNotEmpty() } ?: nextLine) else nextLine
+        lockscreenOverlay.update(enabled = lsEnabled, main = lsMain, sub = lsSub)
     }
 
     private fun updateAodLyricViews(frame: LyricFrame?) {
@@ -452,7 +471,13 @@ internal class CapsuleRuntime(
                 String::class.java, String::class.java, List::class.java,
                 Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
             )
-            val lyricData = ctor.newInstance(title.orEmpty(), artist.orEmpty(), parsedLines, true, true)
+            val lyricData = ctor.newInstance(
+                title.orEmpty(),
+                artist.orEmpty(),
+                parsedLines,
+                !settings.lockscreenLyricArea,
+                true,
+            )
             host.injectSeedlingLyricData(controller, lyricData)
             Log.i(TAG, "[lockscreen/aod] Updated SeedlingMediaData with ${parsedLines.size} lines")
         }.onFailure {
@@ -1167,8 +1192,9 @@ internal class CapsuleRuntime(
     private fun renderAodOnly() {
         val watch = session
         val timeline = watch?.timeline
-        if (!isLockscreenBridgeEnabled() || watch == null || timeline == null) {
+        if ((!isLockscreenBridgeEnabled() && !settings.lockscreenLyricArea) || !settings.enabled || watch == null || timeline == null) {
             aodOverlay.restoreNative()
+            lockscreenOverlay.clear()
             return
         }
         val presentation = LyricPresentation(timeline, settings)
@@ -1206,11 +1232,14 @@ internal class CapsuleRuntime(
         }
 
         val aodActive = aodOverlay.isActive || titleTv != null
-        if (aodActive && clock.moving && wakeupTarget != null && nextDelay != null) {
+        val lockAreaActive = lockscreenOverlay.isVisibleOnScreen
+        if ((aodActive || lockAreaActive) && clock.moving && wakeupTarget != null && nextDelay != null) {
             // If next line is longer than the steady wake-lock ceiling, wake once mid-way to refresh
             // DRAW_WAKE_LOCK cleanly without letting the panel drop to STATE_DOZE_SUSPEND.
-            val alarmDelay = minOf(nextDelay, AodLyricOverlay.STEADY_DOZE_HOLD_MAX_MS - 3_000L)
-            aodOverlay.scheduleDozeWakeup(alarmDelay, main) { protect("AOD lyric tick", ::render) }
+            if (aodActive) {
+                val alarmDelay = minOf(nextDelay, AodLyricOverlay.STEADY_DOZE_HOLD_MAX_MS - 3_000L)
+                aodOverlay.scheduleDozeWakeup(alarmDelay, main) { protect("AOD lyric tick", ::render) }
+            }
             val planned = LyricBoundaryTick.plan(clock, wakeupTarget, now, uptime)
             setLyricTick(planned)
         } else {
@@ -1252,7 +1281,7 @@ internal class CapsuleRuntime(
         val tintEnabled = settings.lyricTintEnabled
         val artwork = watch.artworkSource(candidate.artwork, binding.target.artwork)
         val curTrack = watch.aodSongTitle()
-        if (artwork != null && !curTrack.isNullOrBlank()) {
+        if (!watch.isStopped && artwork != null && !curTrack.isNullOrBlank()) {
             reportNowPlayingNow(
                 title = curTrack,
                 artist = watch.aodSongArtist().orEmpty(),
@@ -1279,6 +1308,7 @@ internal class CapsuleRuntime(
         if (presentation == null || presentation.lines.isEmpty()) {
             setLyricTick(null)
             aodOverlay.restoreNative()
+            lockscreenOverlay.clear()
             val trackInfo = if (settings.noLyricsMode == NoLyricsMode.TRACK) watch.trackInfo() else null
             renderFrame(binding, trackInfo, "NO_TIMELINE", background, ink)
             trace("render", "NO_TIMELINE, trackInfo=${trackInfo != null}, artwork=${background != null}, shown=${binding.target.capsule.isShown}, size=${binding.target.capsule.width}x${binding.target.capsule.height}")
@@ -1342,7 +1372,9 @@ internal class CapsuleRuntime(
         } else {
             aodOverlay.cancelDozeWakeup()
         }
-        val planned = if ((shown || aodActive) && next != null) LyricBoundaryTick.plan(clock, next, now, uptime) else null
+        val planned = if ((shown || aodActive || lockscreenOverlay.isVisibleOnScreen) && next != null) {
+            LyricBoundaryTick.plan(clock, next, now, uptime)
+        } else null
         setLyricTick(planned)
         trace("scheduler", when {
             planned != null -> "NEXT_LINE index=$index, targetMs=$next"
@@ -1404,6 +1436,17 @@ internal class CapsuleRuntime(
         }
     }
 
+    private fun clearNowPlaying() {
+        reportNowPlayingNow(
+            title = "",
+            artist = "",
+            source = "",
+            wordTimed = false,
+            artwork = null,
+            timeline = null,
+        )
+    }
+
     private fun releaseSession(keepLabels: Boolean = false) {
         updatePauseOwner()
         mediaCardScene = null
@@ -1414,7 +1457,11 @@ internal class CapsuleRuntime(
         if (keepLabels) {
             updateInterludeStatusBarSpace(compact = false)
             labels?.suspendViewport()
-        } else clearLabels()
+        } else {
+            clearLabels()
+            lockscreenOverlay.clear()
+            if (current != null) clearNowPlaying()
+        }
         current?.controller?.unregisterCallback(current)
     }
 
@@ -1504,6 +1551,7 @@ internal class CapsuleRuntime(
         private var trackInfoAvailable = false
         private var lastPlaybackState: Int? = null
         val isPaused: Boolean get() = lastPlaybackState == PlaybackState.STATE_PAUSED
+        val isStopped: Boolean get() = lastPlaybackState == PlaybackState.STATE_STOPPED || lastPlaybackState == PlaybackState.STATE_NONE
         private var lyricStatus: String? = null
         var lastLoggedLine: Int? = null
         private val expireMetadata = Runnable {
@@ -1839,8 +1887,26 @@ internal class CapsuleRuntime(
             val seek = state != null && lastPlaybackState == state.state && state.position >= 0L &&
                 kotlin.math.abs(state.position - expectedPosition) > 1500L
             if (lastPlaybackState != state?.state || seek) {
+                val prevState = lastPlaybackState
                 lastPlaybackState = state?.state
-                if (state?.state == PlaybackState.STATE_PLAYING) updatePauseOwner(restore = false)
+                if (state?.state == PlaybackState.STATE_PLAYING) {
+                    updatePauseOwner(restore = false)
+                    if (prevState == PlaybackState.STATE_STOPPED || prevState == PlaybackState.STATE_NONE) {
+                        val curTitle = aodSongTitle()
+                        if (!curTitle.isNullOrBlank()) {
+                            reportNowPlayingNow(
+                                title = curTitle,
+                                artist = aodSongArtist().orEmpty(),
+                                source = if (timeline != null) currentLyricSource else "",
+                                wordTimed = timeline != null && isTrueWordSync,
+                                artwork = aodArtwork(),
+                                timeline = timeline,
+                            )
+                        }
+                    }
+                } else if (state?.state == PlaybackState.STATE_STOPPED || state?.state == PlaybackState.STATE_NONE) {
+                    clearNowPlaying()
+                }
                 diagnostics.note("Playback state=${state?.state}, positionMs=${state?.position}, speed=${state?.playbackSpeed}, seek=$seek, expectedMs=$expectedPosition, durationMs=$duration")
             }
         }
