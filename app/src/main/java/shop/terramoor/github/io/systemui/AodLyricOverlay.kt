@@ -22,6 +22,8 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -55,11 +57,18 @@ internal class AodLyricOverlay(
     private var coverView: ImageView? = null
     private var titleView: TextView? = null
     private var artistView: TextView? = null
-    private var lyricStage: LinearLayout? = null
+    private data class AodLyricSlot(
+        val column: LinearLayout,
+        val mainTv: TextView,
+        val translationTv: TextView,
+        val nextTv: TextView,
+    )
+
+    private var lyricViewport: FrameLayout? = null
     private var dotsView: AodCountdownDotsView? = null
-    private var mainView: TextView? = null
-    private var translationView: TextView? = null
-    private var nextView: TextView? = null
+    private var slots: Array<AodLyricSlot>? = null
+    private var activeSlotIdx: Int = 0
+    private var scrollAnimator: ValueAnimator? = null
     private var drawWakeLock: PowerManager.WakeLock? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var alarmManager: AlarmManager? = null
@@ -237,82 +246,109 @@ internal class AodLyricOverlay(
         val dots = AodCountdownDotsView(context).apply {
             visibility = View.GONE
         }
-        val main = TextView(context).apply {
-            gravity = Gravity.START
-            includeFontPadding = false
-            typeface = mediumTypeface
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
-            setTextColor(0xFFFFFFFF.toInt())
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1.15f)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+
+        fun buildSlot(): AodLyricSlot {
+            val main = TextView(context).apply {
+                gravity = Gravity.START
+                includeFontPadding = false
+                typeface = mediumTypeface
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+                setTextColor(0xFFFFFFFF.toInt())
+                maxLines = 3
+                ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(0f, 1.15f)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+                }
             }
-        }
-        val translation = TextView(context).apply {
-            gravity = Gravity.START
-            includeFontPadding = false
-            typeface = regularTypeface
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(0xCCFFFFFF.toInt())
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1.12f)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+            val translation = TextView(context).apply {
+                gravity = Gravity.START
+                includeFontPadding = false
+                typeface = regularTypeface
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(0xCCFFFFFF.toInt())
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(0f, 1.12f)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+                }
+                visibility = View.GONE
             }
-            visibility = View.GONE
-        }
-        val next = TextView(context).apply {
-            gravity = Gravity.START
-            includeFontPadding = false
-            typeface = regularTypeface
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(0x7AFFFFFF.toInt())
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1.1f)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+            val next = TextView(context).apply {
+                gravity = Gravity.START
+                includeFontPadding = false
+                typeface = regularTypeface
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(0x7AFFFFFF.toInt())
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(0f, 1.1f)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+                }
+                visibility = View.GONE
             }
-            visibility = View.GONE
+            val col = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.TOP or Gravity.START
+                val sidePad = (2f * density).roundToInt()
+                setPadding(sidePad, 0, sidePad, 0)
+                addView(
+                    main,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                addView(
+                    translation,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        topMargin = (4f * density).toInt()
+                    },
+                )
+                addView(
+                    next,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        topMargin = (6f * density).toInt()
+                    },
+                )
+            }
+            return AodLyricSlot(col, main, translation, next)
         }
 
-        val stage = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.START
+        val slotA = buildSlot()
+        val slotB = buildSlot().apply { column.visibility = View.INVISIBLE }
+        val viewport = FrameLayout(context).apply {
+            clipChildren = true
+            clipToPadding = true
             addView(
                 dots,
-                LinearLayout.LayoutParams(
+                FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     (32f * density).toInt(),
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL,
                 ),
             )
             addView(
-                main,
-                LinearLayout.LayoutParams(
+                slotA.column,
+                FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
             )
             addView(
-                translation,
-                LinearLayout.LayoutParams(
+                slotB.column,
+                FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    topMargin = (4f * density).toInt()
-                },
-            )
-            addView(
-                next,
-                LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    topMargin = (6f * density).toInt()
-                },
+                ),
             )
         }
 
@@ -337,7 +373,7 @@ internal class AodLyricOverlay(
                 },
             )
             addView(
-                stage,
+                viewport,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
@@ -380,11 +416,10 @@ internal class AodLyricOverlay(
         coverView = cover
         titleView = titleTv
         artistView = artistTv
-        lyricStage = stage
+        lyricViewport = viewport
         dotsView = dots
-        mainView = main
-        translationView = translation
-        nextView = next
+        slots = arrayOf(slotA, slotB)
+        activeSlotIdx = 0
         lastTitle = null
         lastArtist = null
         lastMain = null
@@ -504,7 +539,10 @@ internal class AodLyricOverlay(
             if (row.visibility != targetVis) row.visibility = targetVis
         }
 
+        val pair = slots
+        val density = host.resources.displayMetrics.density
         if (countdown != null) {
+            cancelScrollAnimation()
             dotsView?.let { dv ->
                 dv.updateCountdown(
                     elapsedMs = (positionMs - countdown.startMs).coerceAtLeast(0L),
@@ -514,30 +552,47 @@ internal class AodLyricOverlay(
                 if (dv.visibility != View.VISIBLE) dv.visibility = View.VISIBLE
                 if (playing) dv.startWave() else dv.stopWave()
             }
-            if (mainView?.visibility != View.GONE) mainView?.visibility = View.GONE
-            if (translationView?.visibility != View.GONE) translationView?.visibility = View.GONE
-            if (nextView?.visibility != View.GONE) nextView?.visibility = View.GONE
-            lyricStage?.let { if (it.translationX != 0f) it.translationX = 0f }
+            pair?.forEach { slot ->
+                slot.column.animate().cancel()
+                if (slot.column.visibility != View.INVISIBLE) slot.column.visibility = View.INVISIBLE
+                slot.column.translationY = 0f
+                slot.column.alpha = 1f
+            }
         } else {
             dotsView?.let { dv ->
                 dv.stopWave()
                 if (dv.visibility != View.GONE) dv.visibility = View.GONE
             }
-            mainView?.let { tv ->
-                if (tv.text?.toString() != cleanMain) tv.text = cleanMain
-                if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
-            }
-            applyOptionalText(translationView, cleanTranslation)
-            applyOptionalText(nextView, cleanNext)
-            lyricStage?.let { st ->
-                val availW = (st.width - st.paddingLeft - st.paddingRight).takeIf { it > 0 }
-                    ?: (host.width - (8f * host.resources.displayMetrics.density).toInt()).coerceAtLeast(1)
-                val mainW = if (cleanMain != null) mainView?.paint?.measureText(cleanMain) ?: 0f else 0f
-                val trW = if (cleanTranslation != null) translationView?.paint?.measureText(cleanTranslation) ?: 0f else 0f
-                val nextW = if (cleanNext != null) nextView?.paint?.measureText(cleanNext) ?: 0f else 0f
-                val maxLineW = maxOf(mainW, trW, nextW)
-                val targetTx = if (maxLineW in 1f..availW.toFloat()) ((availW - maxLineW) * 0.5f) else 0f
-                if (st.translationX != targetTx) st.translationX = targetTx
+            if (pair != null) {
+                val shouldScrollUp = !enteringOverlay && stageSwitched && lastMain != null && lastCountdown == null
+                if (shouldScrollUp) {
+                    val outgoing = pair[activeSlotIdx]
+                    val nextIdx = 1 - activeSlotIdx
+                    val incoming = pair[nextIdx]
+                    activeSlotIdx = nextIdx
+
+                    bindSlot(incoming, cleanMain, cleanTranslation, cleanNext, host)
+                    startScrollAnimation(outgoing.column, incoming.column, LINE_SLIDE_DISTANCE_DP * density, host)
+                } else if (!enteringOverlay && stageSwitched) {
+                    val activeSlot = pair[activeSlotIdx]
+                    val inactiveSlot = pair[1 - activeSlotIdx]
+                    cancelScrollAnimation()
+                    if (inactiveSlot.column.visibility != View.INVISIBLE) inactiveSlot.column.visibility = View.INVISIBLE
+                    bindSlot(activeSlot, cleanMain, cleanTranslation, cleanNext, host)
+                    startScrollAnimation(null, activeSlot.column, LINE_SLIDE_DISTANCE_DP * density, host)
+                } else {
+                    val activeSlot = pair[activeSlotIdx]
+                    bindSlot(activeSlot, cleanMain, cleanTranslation, cleanNext, host)
+                    if (scrollAnimator?.isRunning != true) {
+                        val inactiveSlot = pair[1 - activeSlotIdx]
+                        if (inactiveSlot.column.visibility != View.INVISIBLE) inactiveSlot.column.visibility = View.INVISIBLE
+                        activeSlot.column.visibility = View.VISIBLE
+                        activeSlot.column.alpha = 1f
+                        activeSlot.column.translationY = 0f
+                        activeSlot.column.scaleX = 1f
+                        activeSlot.column.scaleY = 1f
+                    }
+                }
             }
         }
 
@@ -547,9 +602,7 @@ internal class AodLyricOverlay(
         root.bringToFront()
 
         if (enteringOverlay) {
-            animateOverlayEntry(root, host.resources.displayMetrics.density)
-        } else if (stageSwitched) {
-            animateLyricStageUp(host.resources.displayMetrics.density)
+            animateOverlayEntry(root, density)
         }
 
         lastTitle = cleanTitle
@@ -571,6 +624,105 @@ internal class AodLyricOverlay(
         }
     }
 
+    private fun bindSlot(
+        slot: AodLyricSlot,
+        cleanMain: String?,
+        cleanTranslation: String?,
+        cleanNext: String?,
+        host: ViewGroup,
+    ) {
+        if (slot.mainTv.text?.toString() != cleanMain) slot.mainTv.text = cleanMain
+        if (slot.mainTv.visibility != View.VISIBLE) slot.mainTv.visibility = View.VISIBLE
+        applyOptionalText(slot.translationTv, cleanTranslation)
+        applyOptionalText(slot.nextTv, cleanNext)
+        val vp = lyricViewport
+        val colPad = slot.column.paddingLeft + slot.column.paddingRight
+        val availW = ((vp?.width ?: 0) - (vp?.paddingLeft ?: 0) - (vp?.paddingRight ?: 0) - colPad).takeIf { it > 0 }
+            ?: (host.width - (12f * host.resources.displayMetrics.density).toInt()).coerceAtLeast(1)
+        val mainW = if (cleanMain != null) slot.mainTv.paint.measureText(cleanMain) else 0f
+        val trW = if (cleanTranslation != null) slot.translationTv.paint.measureText(cleanTranslation) else 0f
+        val nextW = if (cleanNext != null) slot.nextTv.paint.measureText(cleanNext) else 0f
+        val maxLineW = maxOf(mainW, trW, nextW)
+        val safeLimit = availW * 0.90f
+        val targetTx = if (maxLineW in 1f..safeLimit) ((availW - maxLineW) * 0.5f) else 0f
+        if (slot.column.translationX != targetTx) slot.column.translationX = targetTx
+    }
+
+    private fun cancelScrollAnimation() {
+        scrollAnimator?.cancel()
+        scrollAnimator = null
+    }
+
+    /**
+     * Drives the Fluid Cloud scroll-up transition via ValueAnimator + explicit host invalidation
+     * (matching AodCountdownDotsView) so every intermediate frame renders smoothly in AOD DOZE mode.
+     */
+    private fun startScrollAnimation(
+        outgoing: View?,
+        incoming: View,
+        slidePx: Float,
+        host: ViewGroup,
+    ) {
+        cancelScrollAnimation()
+        val vp = lyricViewport ?: return
+
+        outgoing?.let {
+            it.visibility = View.VISIBLE
+            it.translationY = 0f
+            it.alpha = 1f
+            it.scaleX = 1f
+            it.scaleY = 1f
+        }
+        incoming.visibility = View.VISIBLE
+        incoming.translationY = slidePx
+        incoming.alpha = 0f
+        incoming.scaleX = 0.98f
+        incoming.scaleY = 0.98f
+        vp.invalidate()
+        host.invalidate()
+
+        scrollAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = LINE_SLIDE_DURATION_MS
+            interpolator = SLIDE_INTERPOLATOR
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                outgoing?.let {
+                    it.translationY = -slidePx * t
+                    it.alpha = (1f - t).coerceIn(0f, 1f)
+                    val s = 1f - 0.03f * t
+                    it.scaleX = s
+                    it.scaleY = s
+                }
+                incoming.translationY = slidePx * (1f - t)
+                incoming.alpha = t.coerceIn(0f, 1f)
+                val inScale = 0.98f + 0.02f * t
+                incoming.scaleX = inScale
+                incoming.scaleY = inScale
+                vp.invalidate()
+                host.invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (scrollAnimator === animation) scrollAnimator = null
+                    outgoing?.let {
+                        it.visibility = View.INVISIBLE
+                        it.translationY = 0f
+                        it.alpha = 1f
+                        it.scaleX = 1f
+                        it.scaleY = 1f
+                    }
+                    incoming.translationY = 0f
+                    incoming.alpha = 1f
+                    incoming.scaleX = 1f
+                    incoming.scaleY = 1f
+                    vp.invalidate()
+                    host.invalidate()
+                }
+            })
+            start()
+        }
+    }
+
     private fun animateOverlayEntry(root: View, density: Float) {
         root.animate().cancel()
         root.alpha = 0f
@@ -587,21 +739,9 @@ internal class AodLyricOverlay(
             .start()
     }
 
-    private fun animateLyricStageUp(density: Float) {
-        val stage = lyricStage ?: return
-        stage.animate().cancel()
-        stage.alpha = 0f
-        stage.translationY = 14f * density
-        stage.animate()
-            .alpha(1f)
-            .translationY(0f)
-            .setDuration(LINE_SLIDE_DURATION_MS)
-            .setInterpolator(SLIDE_INTERPOLATOR)
-            .start()
-    }
-
     fun onAodHidden() {
         isActivelyPlaying = false
+        cancelScrollAnimation()
         dotsView?.stopWave()
         cancelDozeWakeup()
         releaseDozeWakeLocks()
@@ -609,14 +749,19 @@ internal class AodLyricOverlay(
 
     fun restoreNative() {
         isActivelyPlaying = false
+        cancelScrollAnimation()
         dotsView?.stopWave()
         cancelDozeWakeup()
         releaseDozeWakeLocks()
         val host = hostRef.get() ?: return
-        lyricStage?.animate()?.cancel()
-        lyricStage?.alpha = 1f
-        lyricStage?.translationX = 0f
-        lyricStage?.translationY = 0f
+        slots?.forEach { slot ->
+            slot.column.animate().cancel()
+            slot.column.alpha = 1f
+            slot.column.translationX = 0f
+            slot.column.translationY = 0f
+            slot.column.scaleX = 1f
+            slot.column.scaleY = 1f
+        }
         overlayRoot?.visibility = View.GONE
         restoreHostDimensions(host)
         nativeRootRef.get()?.visibility = View.VISIBLE
@@ -958,8 +1103,9 @@ internal class AodLyricOverlay(
         const val CARD_WIDTH_FRACTION = 0.88f
         const val WAVE_CYCLE_MS = 1_700L
         const val OVERLAY_ENTRY_DURATION_MS = 340L
-        const val LINE_SLIDE_DURATION_MS = 280L
-        val SLIDE_INTERPOLATOR = DecelerateInterpolator(2.0f)
+        const val LINE_SLIDE_DURATION_MS = 320L
+        const val LINE_SLIDE_DISTANCE_DP = 36f
+        val SLIDE_INTERPOLATOR = PathInterpolator(0.22f, 1f, 0.36f, 1f)
         // Hidden PowerManager.DRAW_WAKE_LOCK level that permits frame submission while dozing.
         const val DRAW_WAKE_LOCK_LEVEL = 0x80
         const val STEADY_DOZE_HOLD_MAX_MS = 30_000L

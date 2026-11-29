@@ -1,22 +1,32 @@
 package shop.terramoor.github.io.systemui
 
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import shop.terramoor.github.io.lyrics.LyricCountdown
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Expands ColorOS 16's lockscreen/shade Seedling music card (OplusCustomRow)
@@ -27,15 +37,22 @@ internal class LockscreenLyricOverlay {
     private var hostRef = WeakReference<ViewGroup>(null)
     private var musicBgRef = WeakReference<View>(null)
     private val musicRowCache = WeakHashMap<ViewGroup, Boolean>()
+    private data class LyricSlot(
+        val column: LinearLayout,
+        val mainTv: TextView,
+        val subTv: TextView,
+    )
+
     private var bgMirrorView: ImageView? = null
     private var lastMirroredDrawableId: Int = 0
     private var container: LinearLayout? = null
-    private var textColumnView: LinearLayout? = null
-    private var mainView: TextView? = null
-    private var subView: TextView? = null
+    private var dotsView: LockscreenCountdownDotsView? = null
+    private var slots: Array<LyricSlot>? = null
+    private var activeSlotIdx = 0
     private var active = false
     private var lastMain: String? = null
     private var lastSub: String? = null
+    private var lastCountdown: LyricCountdown? = null
     private var extraHeightPx = 0
     private var attachPosted = false
     private var lastBgActualHeight = -1
@@ -132,17 +149,29 @@ internal class LockscreenLyricOverlay {
         syncMusicBackgroundUniformity(row, uniform = true)
     }
 
-    fun update(enabled: Boolean, main: String?, sub: String?) {
-        val cleanMain = main?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanSub = sub?.trim()?.takeIf { it.isNotEmpty() && it != cleanMain }
-        val nextActive = enabled && cleanMain != null
+    fun update(
+        enabled: Boolean,
+        playing: Boolean = false,
+        main: String? = null,
+        sub: String? = null,
+        countdown: LyricCountdown? = null,
+        positionMs: Long = 0L,
+    ) {
+        val cleanMain = if (countdown != null) null else main?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanSub = if (countdown != null) null else sub?.trim()?.takeIf { it.isNotEmpty() && it != cleanMain }
+        val nextActive = enabled && (cleanMain != null || countdown != null)
         val activeChanged = active != nextActive
         active = nextActive
 
         if (!nextActive) {
             lastMain = null
             lastSub = null
+            lastCountdown = null
             lastBgActualHeight = -1
+            dotsView?.let { dv ->
+                dv.stopWave()
+                dv.visibility = View.GONE
+            }
             container?.visibility = View.GONE
             hostRef.get()?.let { syncMusicBackgroundUniformity(it, uniform = false) }
             if (activeChanged) requestHostRelayout()
@@ -155,43 +184,144 @@ internal class LockscreenLyricOverlay {
         }
         container?.visibility = View.VISIBLE
 
-        if (lastMain != cleanMain) {
-            lastMain = cleanMain
-            mainView?.let { tv ->
-                tv.text = cleanMain
-                tv.animate().cancel()
-                tv.alpha = 0.25f
-                tv.translationY = 4f * tv.resources.displayMetrics.density
-                tv.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+        val hadPrevious = lastMain != null
+        val wasCountdown = lastCountdown != null
+        val mainChanged = lastMain != cleanMain
+        val subChanged = lastSub != cleanSub
+        lastMain = cleanMain
+        lastSub = cleanSub
+        lastCountdown = countdown
+
+        val pair = slots
+        if (countdown != null) {
+            dotsView?.let { dv ->
+                dv.updateCountdown(
+                    elapsedMs = (positionMs - countdown.startMs).coerceAtLeast(0L),
+                    durationMs = (countdown.endMs - countdown.startMs).coerceAtLeast(1L),
+                    moving = playing,
+                )
+                if (dv.visibility != View.VISIBLE) dv.visibility = View.VISIBLE
+                if (playing) dv.startWave() else dv.stopWave()
             }
-        }
-        if (lastSub != cleanSub) {
-            lastSub = cleanSub
-            subView?.let { tv ->
-                if (cleanSub == null) {
-                    tv.visibility = View.GONE
+            pair?.forEach { slot ->
+                slot.column.animate().cancel()
+                if (slot.column.visibility != View.INVISIBLE) slot.column.visibility = View.INVISIBLE
+                slot.column.translationY = 0f
+                slot.column.alpha = 1f
+            }
+        } else {
+            dotsView?.let { dv ->
+                dv.stopWave()
+                if (dv.visibility != View.GONE) dv.visibility = View.GONE
+            }
+            if (pair != null && (mainChanged || subChanged || wasCountdown)) {
+                if (mainChanged && hadPrevious && !wasCountdown && !activeChanged) {
+                    val outgoing = pair[activeSlotIdx]
+                    val nextIdx = 1 - activeSlotIdx
+                    val incoming = pair[nextIdx]
+                    activeSlotIdx = nextIdx
+
+                    bindSlot(incoming, cleanMain, cleanSub, host)
+                    val slidePx = SLIDE_DISTANCE_DP * incoming.column.resources.displayMetrics.density
+
+                    outgoing.column.animate().cancel()
+                    outgoing.column.visibility = View.VISIBLE
+                    outgoing.column.animate()
+                        .translationY(-slidePx)
+                        .alpha(0f)
+                        .scaleX(0.97f)
+                        .scaleY(0.97f)
+                        .setDuration(SCROLL_UP_DURATION_MS)
+                        .setInterpolator(SCROLL_UP_INTERPOLATOR)
+                        .withEndAction {
+                            outgoing.column.visibility = View.INVISIBLE
+                            outgoing.column.translationY = 0f
+                            outgoing.column.scaleX = 1f
+                            outgoing.column.scaleY = 1f
+                        }
+                        .start()
+
+                    incoming.column.animate().cancel()
+                    incoming.column.visibility = View.VISIBLE
+                    incoming.column.alpha = 0f
+                    incoming.column.translationY = slidePx
+                    incoming.column.scaleX = 0.98f
+                    incoming.column.scaleY = 0.98f
+                    incoming.column.animate()
+                        .translationY(0f)
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(SCROLL_UP_DURATION_MS)
+                        .setInterpolator(SCROLL_UP_INTERPOLATOR)
+                        .start()
                 } else {
-                    tv.text = cleanSub
-                    tv.visibility = View.VISIBLE
+                    val activeSlot = pair[activeSlotIdx]
+                    val inactiveSlot = pair[1 - activeSlotIdx]
+                    inactiveSlot.column.animate().cancel()
+                    inactiveSlot.column.visibility = View.INVISIBLE
+                    bindSlot(activeSlot, cleanMain, cleanSub, host)
+                    if (wasCountdown && !activeChanged) {
+                        val slidePx = SLIDE_DISTANCE_DP * activeSlot.column.resources.displayMetrics.density
+                        activeSlot.column.animate().cancel()
+                        activeSlot.column.visibility = View.VISIBLE
+                        activeSlot.column.alpha = 0f
+                        activeSlot.column.translationY = slidePx
+                        activeSlot.column.scaleX = 0.98f
+                        activeSlot.column.scaleY = 0.98f
+                        activeSlot.column.animate()
+                            .translationY(0f)
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(SCROLL_UP_DURATION_MS)
+                            .setInterpolator(SCROLL_UP_INTERPOLATOR)
+                            .start()
+                    } else {
+                        activeSlot.column.animate().cancel()
+                        activeSlot.column.visibility = View.VISIBLE
+                        activeSlot.column.alpha = 1f
+                        activeSlot.column.translationY = 0f
+                        activeSlot.column.scaleX = 1f
+                        activeSlot.column.scaleY = 1f
+                    }
                 }
+            } else {
+                syncTextBlockCentering(host)
             }
         }
 
-        syncTextBlockCentering(host)
         if (activeChanged) requestHostRelayout()
         else if (host != null) syncMusicBackgroundUniformity(host, uniform = true)
     }
 
+    private fun bindSlot(slot: LyricSlot, main: String?, sub: String?, host: ViewGroup?) {
+        slot.mainTv.text = main.orEmpty()
+        if (sub == null) {
+            slot.subTv.visibility = View.GONE
+        } else {
+            slot.subTv.text = sub
+            slot.subTv.visibility = View.VISIBLE
+        }
+        centerSlot(slot, main, sub, host)
+    }
+
     private fun syncTextBlockCentering(host: ViewGroup?) {
-        val col = textColumnView ?: return
+        val activeSlot = slots?.get(activeSlotIdx) ?: return
+        centerSlot(activeSlot, lastMain, lastSub, host)
+    }
+
+    private fun centerSlot(slot: LyricSlot, main: String?, sub: String?, host: ViewGroup?) {
+        val col = slot.column
         val availW = (col.width - col.paddingLeft - col.paddingRight).takeIf { it > 0 }
             ?: host?.let { it.width - (32f * it.resources.displayMetrics.density).roundToInt() }
             ?: return
         if (availW <= 0) return
-        val mainW = lastMain?.let { mainView?.paint?.measureText(it) } ?: 0f
-        val subW = lastSub?.let { subView?.paint?.measureText(it) } ?: 0f
+        val mainW = main?.let { slot.mainTv.paint.measureText(it) } ?: 0f
+        val subW = sub?.let { slot.subTv.paint.measureText(it) } ?: 0f
         val maxLineW = maxOf(mainW, subW)
-        val targetTx = if (maxLineW in 1f..availW.toFloat()) ((availW - maxLineW) * 0.5f) else 0f
+        val safeLimit = availW * 0.90f
+        val targetTx = if (maxLineW in 1f..safeLimit) ((availW - maxLineW) * 0.5f) else 0f
         if (col.translationX != targetTx) col.translationX = targetTx
     }
 
@@ -306,53 +436,90 @@ internal class LockscreenLyricOverlay {
             val divider = View(ctx).apply {
                 setBackgroundColor(Color.argb(42, 255, 255, 255))
             }
-            val mainTv = TextView(ctx).apply {
-                setTextColor(Color.argb(245, 255, 255, 255))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.START
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
-                setLineSpacing(1.5f * density, 1f)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+            fun buildSlot(): LyricSlot {
+                val mainTv = TextView(ctx).apply {
+                    setTextColor(Color.argb(245, 255, 255, 255))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.START
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    includeFontPadding = false
+                    setLineSpacing(1.5f * density, 1f)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        justificationMode = android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+                    }
+                    setShadowLayer(2f * density, 0f, 1f * density, Color.argb(95, 0, 0, 0))
                 }
-                setShadowLayer(2f * density, 0f, 1f * density, Color.argb(95, 0, 0, 0))
+                val subTv = TextView(ctx).apply {
+                    setTextColor(Color.argb(180, 255, 255, 255))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.DEFAULT
+                    gravity = Gravity.START
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    includeFontPadding = false
+                    visibility = View.GONE
+                }
+                val col = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    val padH = (16f * density).roundToInt()
+                    setPadding(padH, (6f * density).roundToInt(), padH, (8f * density).roundToInt())
+                    addView(
+                        mainTv,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ),
+                    )
+                    addView(
+                        subTv,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = (3f * density).roundToInt() },
+                    )
+                }
+                return LyricSlot(col, mainTv, subTv)
             }
-            val subTv = TextView(ctx).apply {
-                setTextColor(Color.argb(180, 255, 255, 255))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                typeface = Typeface.DEFAULT
-                gravity = Gravity.START
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
+
+            val dots = LockscreenCountdownDotsView(ctx).apply {
                 visibility = View.GONE
             }
-            val textColumn = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                val padH = (16f * density).roundToInt()
-                setPadding(padH, (6f * density).roundToInt(), padH, (8f * density).roundToInt())
+            val slotA = buildSlot()
+            val slotB = buildSlot().apply { column.visibility = View.INVISIBLE }
+            val viewport = FrameLayout(ctx).apply {
+                clipChildren = true
+                clipToPadding = true
                 addView(
-                    mainTv,
-                    LinearLayout.LayoutParams(
+                    dots,
+                    FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER,
                     ),
                 )
                 addView(
-                    subTv,
-                    LinearLayout.LayoutParams(
+                    slotA.column,
+                    FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = (3f * density).roundToInt() },
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                addView(
+                    slotB.column,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
                 )
             }
             strip = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_VERTICAL
+                clipChildren = true
+                clipToPadding = true
                 val divMargin = (18f * density).roundToInt()
                 addView(
                     divider,
@@ -365,7 +532,7 @@ internal class LockscreenLyricOverlay {
                     },
                 )
                 addView(
-                    textColumn,
+                    viewport,
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         0,
@@ -375,13 +542,14 @@ internal class LockscreenLyricOverlay {
                 visibility = if (active) View.VISIBLE else View.GONE
             }
             container = strip
-            textColumnView = textColumn
-            mainView = mainTv
-            subView = subTv
-            if (lastMain != null) mainTv.text = lastMain
-            if (lastSub != null) {
-                subTv.text = lastSub
-                subTv.visibility = View.VISIBLE
+            dotsView = dots
+            slots = arrayOf(slotA, slotB)
+            activeSlotIdx = 0
+            if (lastMain != null) {
+                bindSlot(slotA, lastMain, lastSub, row)
+            } else if (lastCountdown != null) {
+                slotA.column.visibility = View.INVISIBLE
+                dots.visibility = View.VISIBLE
             }
         }
 
@@ -447,8 +615,87 @@ internal class LockscreenLyricOverlay {
         }
     }
 
+    /** Larger wave-bobbing 3 dots with left-to-right countdown brightening for lockscreen intro/interlude. */
+    private class LockscreenCountdownDotsView(context: Context) : View(context) {
+        private val density = resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            setShadowLayer(2f * density, 0f, 1f * density, Color.argb(95, 0, 0, 0))
+        }
+        private var phaseRad: Float = 0f
+        private var baseElapsedMs: Long = 0L
+        private var baseRealtimeMs: Long = 0L
+        private var durationMs: Long = 1L
+        private var moving: Boolean = false
+        private var animator: ValueAnimator? = null
+
+        fun updateCountdown(elapsedMs: Long, durationMs: Long, moving: Boolean) {
+            this.baseElapsedMs = elapsedMs
+            this.baseRealtimeMs = SystemClock.elapsedRealtime()
+            this.durationMs = durationMs.coerceAtLeast(1L)
+            this.moving = moving
+            invalidate()
+        }
+
+        fun startWave() {
+            if (animator?.isRunning == true) return
+            animator = ValueAnimator.ofFloat(0f, (2.0 * PI).toFloat()).apply {
+                duration = WAVE_CYCLE_MS
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.RESTART
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    phaseRad = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        fun stopWave() {
+            animator?.cancel()
+            animator = null
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            stopWave()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val liveElapsed = if (moving && baseRealtimeMs > 0L) {
+                (baseElapsedMs + (SystemClock.elapsedRealtime() - baseRealtimeMs)).coerceIn(0L, durationMs)
+            } else baseElapsedMs
+            val progress = (liveElapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            val baseRadius = 5.0f * density
+            val step = 20.5f * density
+            val amplitude = 2.6f * density
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            repeat(3) { index ->
+                val wave = sin((phaseRad - index * 0.9f).toDouble()).toFloat()
+                val dy = -wave * amplitude
+                val radius = baseRadius * (1f + 0.10f * wave)
+                val segStart = index / 3f
+                val segEnd = (index + 1) / 3f
+                val fill = ((progress - segStart) / (segEnd - segStart)).coerceIn(0f, 1f)
+                val alphaFactor = (0.28f + 0.72f * fill + 0.06f * wave).coerceIn(0.24f, 1f)
+                paint.alpha = (255 * alphaFactor).roundToInt().coerceIn(60, 255)
+                canvas.drawCircle(cx + (index - 1) * step, cy + dy, radius, paint)
+            }
+        }
+    }
+
     private companion object {
         const val EXTRA_HEIGHT_DP = 72f
+        const val SLIDE_DISTANCE_DP = 32f
+        const val SCROLL_UP_DURATION_MS = 320L
+        const val WAVE_CYCLE_MS = 1_700L
+        val SCROLL_UP_INTERPOLATOR = PathInterpolator(0.22f, 1f, 0.36f, 1f)
         val setMeasuredDimensionMethod = View::class.java.getDeclaredMethod(
             "setMeasuredDimension",
             Int::class.javaPrimitiveType,

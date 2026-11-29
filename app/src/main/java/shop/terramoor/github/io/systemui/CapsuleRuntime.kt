@@ -247,7 +247,7 @@ internal class CapsuleRuntime(
 
     private fun updateAodOverlay(
         watch: Session?,
-        timeline: Timeline?,
+        lines: List<shop.terramoor.github.io.lyrics.LyricLine>?,
         index: Int,
         mainText: String?,
         translationText: String?,
@@ -258,10 +258,10 @@ internal class CapsuleRuntime(
         val playing = watch != null && !watch.isPaused
         val enabled = isLockscreenBridgeEnabled() && watch != null &&
             !(watch.isPaused && settings.pauseBehavior == PauseBehavior.RESTORE_NATIVE)
-        val nextLine = if (countdown == null && timeline != null && index >= 0) {
-            ((index + 1) until timeline.lines.size)
+        val nextLine = if (countdown == null && lines != null && index >= 0) {
+            ((index + 1) until lines.size)
                 .asSequence()
-                .mapNotNull { timeline.lines[it].text.trim().takeIf(String::isNotEmpty) }
+                .mapNotNull { lines[it].text.trim().takeIf(String::isNotEmpty) }
                 .firstOrNull()
         } else null
         aodOverlay.update(
@@ -278,9 +278,16 @@ internal class CapsuleRuntime(
             nextLineDelayMs = nextLineDelayMs,
         )
         val lsEnabled = settings.enabled && settings.lockscreenLyricArea && watch != null && !watch.isStopped
-        val lsMain = mainText?.trim()?.takeIf { it.isNotEmpty() } ?: if (countdown != null) "•••" else null
-        val lsSub = if (mainText != null) (translationText?.trim()?.takeIf { it.isNotEmpty() } ?: nextLine) else nextLine
-        lockscreenOverlay.update(enabled = lsEnabled, main = lsMain, sub = lsSub)
+        val lsMain = if (countdown != null) null else mainText?.trim()?.takeIf { it.isNotEmpty() }
+        val lsSub = if (countdown != null) null else (translationText?.trim()?.takeIf { it.isNotEmpty() } ?: nextLine)
+        lockscreenOverlay.update(
+            enabled = lsEnabled,
+            playing = playing,
+            main = lsMain,
+            sub = lsSub,
+            countdown = countdown,
+            positionMs = positionMs,
+        )
     }
 
     private fun updateAodLyricViews(frame: LyricFrame?) {
@@ -1220,7 +1227,7 @@ internal class CapsuleRuntime(
         }
         val nextDelay = if (clock.moving && wakeupTarget != null) clock.delayTo(position, wakeupTarget) else null
 
-        updateAodOverlay(watch, timeline, index, first, second, countdown, position, nextDelay)
+        updateAodOverlay(watch, presentation.lines, index, first, second, countdown, position, nextDelay)
 
         val titleTv = aodTitleView.get()?.takeIf { it.isAttachedToWindow }
         if (titleTv != null && first != null && titleTv.text?.toString() != first) {
@@ -1357,7 +1364,7 @@ internal class CapsuleRuntime(
         val aodNextDelay = if (clock.moving && aodWakeTarget != null) clock.delayTo(position, aodWakeTarget) else null
         updateAodOverlay(
             watch = watch,
-            timeline = watch.timeline,
+            lines = presentation.lines,
             index = index,
             mainText = line?.text,
             translationText = line?.translation,
