@@ -143,6 +143,11 @@ class TerraMoorApp : Application(), XposedServiceHelper.OnServiceListener {
             CapsuleSettings.LOCKSCREEN_BRIDGE -> current.copy(lockscreenBridge = checked)
             CapsuleSettings.LOCKSCREEN_LYRIC_AREA -> current.copy(lockscreenLyricArea = checked)
             CapsuleSettings.AOD_UNLOCK_WHITELIST -> current.copy(aodUnlockWhitelist = checked)
+            CapsuleSettings.CUSTOM_OVERLAY_TUNING -> current.copy(customOverlayTuning = checked)
+            CapsuleSettings.AOD_DOUBLE_LINE -> current.copy(aodDoubleLine = checked)
+            CapsuleSettings.AOD_INTRO_DOTS -> current.copy(aodIntroDots = checked)
+            CapsuleSettings.LOCKSCREEN_DOUBLE_LINE -> current.copy(lockscreenDoubleLine = checked)
+            CapsuleSettings.LOCKSCREEN_INTRO_DOTS -> current.copy(lockscreenIntroDots = checked)
             CapsuleSettings.AUTO_CLEAR_CACHE -> current.copy(autoClearCache = checked)
             CapsuleSettings.APP_WHITELIST_ENABLED -> current.copy(appWhitelistEnabled = checked)
             else -> return
@@ -231,6 +236,42 @@ class TerraMoorApp : Application(), XposedServiceHelper.OnServiceListener {
     internal fun setTranslateTargetLang(lang: TranslateTargetLang) {
         save(state.value.settings.copy(translateTargetLang = lang)) {
             putString(CapsuleSettings.TRANSLATE_TARGET_LANG, lang.name)
+        }
+    }
+
+    internal fun setAodSecondRowContent(content: SecondRowContent) {
+        save(state.value.settings.copy(aodSecondRowContent = content)) {
+            putString(CapsuleSettings.AOD_SECOND_ROW_CONTENT, content.name)
+        }
+    }
+
+    internal fun setAodMotion(motion: LineMotion) {
+        save(state.value.settings.copy(aodMotion = motion)) {
+            putString(CapsuleSettings.AOD_MOTION, motion.name)
+        }
+    }
+
+    internal fun setAodLyricAlignment(alignment: LyricAlignment) {
+        save(state.value.settings.copy(aodLyricAlignment = alignment)) {
+            putString(CapsuleSettings.AOD_LYRIC_ALIGNMENT, alignment.name)
+        }
+    }
+
+    internal fun setLockscreenSecondRowContent(content: SecondRowContent) {
+        save(state.value.settings.copy(lockscreenSecondRowContent = content)) {
+            putString(CapsuleSettings.LOCKSCREEN_SECOND_ROW_CONTENT, content.name)
+        }
+    }
+
+    internal fun setLockscreenMotion(motion: LineMotion) {
+        save(state.value.settings.copy(lockscreenMotion = motion)) {
+            putString(CapsuleSettings.LOCKSCREEN_MOTION, motion.name)
+        }
+    }
+
+    internal fun setLockscreenLyricAlignment(alignment: LyricAlignment) {
+        save(state.value.settings.copy(lockscreenLyricAlignment = alignment)) {
+            putString(CapsuleSettings.LOCKSCREEN_LYRIC_ALIGNMENT, alignment.name)
         }
     }
 

@@ -11,6 +11,11 @@
         <item>愚者向着雨夜之月</item>
         <item>沿着这条路继续走，直到清晨的第一束光越过屋顶</item>
     </string-array>
+    <string-array name="preview_lyrics_japanese_romanization" translatable="false">
+        <item>Yokaze ga machikado o nukete, chiisana hikari ga kaerimichi o terasu</item>
+        <item>Gusha wa amayo no tsuki</item>
+        <item>Kono michi o arukitsuzukeyou, asa no saisho no hikari ga yane o koeru made</item>
+    </string-array>
     <string-array name="preview_lyrics_english" translatable="false">
         <item>The evening breeze turns the corner, and a little light guides us home</item>
         <item>The streetlights dim and the city falls asleep</item>
@@ -20,6 +25,11 @@
         <item>밤바람이 길모퉁이를 스치고 작은 빛이 집으로 가는 길을 비추네</item>
         <item>가로등이 어두워지고 도시는 잠든다</item>
         <item>아침의 첫 햇살이 지붕 너머로 번질 때까지 이 길을 계속 걸어가자</item>
+    </string-array>
+    <string-array name="preview_lyrics_korean_romanization" translatable="false">
+        <item>Bambarami gilmotungireul seuchigo jageun bichi jibeuro ganeun gireul bichune</item>
+        <item>Garodeungi eoduwojigo dosineun jamdeunda</item>
+        <item>Achimui cheot haetsari jibung neomeoro beonjil ttaekkaji i gireul gyesok georeogaja</item>
     </string-array>
     <string-array name="preview_lyrics_chinese" translatable="false">
         <item>晚风拂过街角，微光陪我们回家</item>

@@ -20,16 +20,21 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +71,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
@@ -81,12 +87,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -96,6 +111,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -103,13 +119,18 @@ import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.ProvideCouiBackdrop
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
+import com.itos.coui.chip.ChipTabRow
+import com.itos.coui.chip.CouiChipTabItem
 import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.CouiDialogActionStyle
 import com.itos.coui.dialog.CouiDialogDefaults
 import com.itos.coui.dialog.CouiDialogPlacement
 import com.itos.coui.dialog.Dialog as CouiDialog
+import com.itos.coui.input.CouiHapticFeedback
+import com.itos.coui.input.performCouiHapticFeedback
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.menu.ProvideCouiMenuBackdrop
+import com.itos.coui.switch.Switch as CouiSwitch
 import com.itos.coui.theme.CouiTheme
 import com.itos.coui.topappbar.CouiTopAppBarButtonDefaults
 import com.itos.coui.topappbar.TopAppBarButton
@@ -135,6 +156,8 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.darkColorScheme
 import io.github.suqi8.coui.kmp.theme.lightColorScheme
+import io.github.suqi8.coui.kmp.squircle.squircleBackground
+import io.github.suqi8.coui.kmp.squircle.squircleClip
 import io.github.suqi8.coui.kmp.utils.CouiHapticEffect
 import io.github.suqi8.coui.kmp.utils.rememberCouiHaptic
 import kotlinx.coroutines.CancellationException
@@ -697,8 +720,15 @@ private fun SettingsPage(
                 app.setAppWhitelist(selected)
             },
         )
-        fullLyricsTarget?.let { target ->
+        var cachedFullLyricsTarget by remember {
+            mutableStateOf<shop.terramoor.github.io.lyrics.LyricBridgeProvider.Companion.NowPlaying?>(null)
+        }
+        if (fullLyricsTarget != null) {
+            cachedFullLyricsTarget = fullLyricsTarget
+        }
+        cachedFullLyricsTarget?.let { target ->
             FullLyricsDialog(
+                show = fullLyricsTarget != null,
                 nowPlaying = target,
                 backdrop = dialogBackdrop,
                 onDismiss = { fullLyricsTarget = null },
@@ -721,6 +751,24 @@ private fun SettingsPage(
 }
 
 @Composable
+private fun rememberLockDialogScrollConnection(): NestedScrollConnection = remember {
+    object : NestedScrollConnection {
+        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+            Offset(x = available.x, y = available.y)
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
+    }
+}
+
+private data class WhitelistAppEntry(
+    val packageName: String,
+    val label: String,
+    val isMusicApp: Boolean,
+)
+
+private enum class WhitelistFilter { ALL, MUSIC, SELECTED }
+
+@Composable
 private fun AppWhitelistDialog(
     show: Boolean,
     initialSelected: Set<String>,
@@ -729,20 +777,26 @@ private fun AppWhitelistDialog(
     onSave: (Set<String>) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val dark = isSystemInDarkTheme()
+    val pageColors = CouiPageDefaults.themeColors()
     val accent = CouiTheme.colorSchemeFor(dark).accent
     val haptic = rememberCouiHaptic()
     val searchState = rememberTextFieldState()
     var selected by remember { mutableStateOf(initialSelected) }
-    var installedApps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var filter by remember { mutableStateOf(WhitelistFilter.ALL) }
+    var loadingApps by remember { mutableStateOf(false) }
+    var installedApps by remember { mutableStateOf<List<WhitelistAppEntry>>(emptyList()) }
     val iconCache = remember { mutableMapOf<String, ImageBitmap>() }
-    val iconSizePx = remember(context) { (36 * context.resources.displayMetrics.density).toInt().coerceAtLeast(48) }
+    val iconSizePx = remember(context) { (38 * context.resources.displayMetrics.density).toInt().coerceAtLeast(48) }
 
     LaunchedEffect(show) {
         if (!show) return@LaunchedEffect
         selected = initialSelected
+        filter = WhitelistFilter.ALL
         searchState.clearText()
         if (installedApps.isEmpty()) {
+            loadingApps = true
             val loaded = withContext(Dispatchers.IO) {
                 val pm = context.packageManager
                 val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -751,135 +805,276 @@ private fun AppWhitelistDialog(
                     "music", "spotify", "apple", "soundcloud", "tidal", "deezer", "youtube", "zing",
                     "nhaccuatui", "nct", "square", "poweramp", "neutron", "foobar", "netease", "qqmusic",
                     "kugou", "kuwo", "gramophone", "salt", "oto", "retro", "musicolet", "symfonium", "plexamp",
+                    "simpmusic", "metrolist", "innertune", "vimusic", "ripmusic", "harmonize",
                 )
                 resolved.asSequence()
                     .mapNotNull { info ->
                         val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                         if (pkg == context.packageName) return@mapNotNull null
-                        val label = info.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
-                        pkg to label
+                        val label = info.loadLabel(pm).toString().trim().ifEmpty { pkg }
+                        val low = "$pkg $label".lowercase()
+                        val isMusic = musicHints.any { it in low }
+                        WhitelistAppEntry(pkg, label, isMusic)
                     }
-                    .distinctBy { it.first }
+                    .distinctBy { it.packageName }
                     .sortedWith(
-                        compareByDescending<Pair<String, String>> { it.first in initialSelected }
-                            .thenByDescending { (pkg, label) ->
-                                val low = "$pkg $label".lowercase()
-                                musicHints.any { it in low }
-                            }
-                            .thenBy { it.second.lowercase() },
+                        compareByDescending<WhitelistAppEntry> { it.packageName in initialSelected }
+                            .thenByDescending { it.isMusicApp }
+                            .thenBy { it.label.lowercase() },
                     )
                     .toList()
             }
             installedApps = loaded
+            loadingApps = false
         }
     }
 
     val query = searchState.text.toString()
-    val filtered = remember(installedApps, query) {
+    val filtered = remember(installedApps, query, filter, selected) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) installedApps
-        else installedApps.filter { (pkg, label) ->
-            label.lowercase().contains(q) || pkg.lowercase().contains(q)
+        installedApps.filter { app ->
+            val passFilter = when (filter) {
+                WhitelistFilter.ALL -> true
+                WhitelistFilter.MUSIC -> app.isMusicApp
+                WhitelistFilter.SELECTED -> app.packageName in selected
+            }
+            if (!passFilter) return@filter false
+            if (q.isEmpty()) true
+            else app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q)
         }
     }
 
     if (!show) return
 
-    CouiDialog(
-        onDismissRequest = onDismiss,
-        dark = dark,
-        placement = CouiDialogPlacement.Center,
-        title = stringResource(R.string.app_whitelist_select),
-        material = CouiDialogDefaults.material(dark),
-        backdrop = backdrop,
-        dismissAction = CouiDialogAction(
-            text = stringResource(android.R.string.cancel),
-            onClick = {
-                haptic(CouiHapticEffect.Strength)
-                onDismiss()
-            },
-        ),
-        confirmAction = CouiDialogAction(
-            text = stringResource(R.string.app_whitelist_save),
-            onClick = {
-                haptic(CouiHapticEffect.Strength)
-                onSave(selected)
-            },
-        ),
-    ) {
-        val placeholderBg = COUITheme.colorScheme.surfaceContainer
-        Column(modifier = Modifier.fillMaxWidth()) {
-            TextField(
-                state = searchState,
+    val saveLabel = if (selected.isNotEmpty()) {
+        "${stringResource(R.string.app_whitelist_save)} (${selected.size})"
+    } else {
+        stringResource(R.string.app_whitelist_save)
+    }
+    val filterItems = listOf(
+        CouiChipTabItem(WhitelistFilter.ALL, stringResource(R.string.app_whitelist_filter_all)),
+        CouiChipTabItem(WhitelistFilter.MUSIC, stringResource(R.string.app_whitelist_filter_music)),
+        CouiChipTabItem(WhitelistFilter.SELECTED, stringResource(R.string.app_whitelist_filter_selected, selected.size)),
+    )
+    val lockScroll = rememberLockDialogScrollConnection()
+    val listMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.36f).dp.coerceIn(180.dp, 320.dp)
+
+    CompositionLocalProvider(LocalOverscrollFactory provides null) {
+        CouiDialog(
+            onDismissRequest = onDismiss,
+            dark = dark,
+            placement = CouiDialogPlacement.Bottom,
+            title = stringResource(R.string.app_whitelist_select),
+            material = CouiDialogDefaults.material(dark),
+            backdrop = backdrop,
+            dismissAction = CouiDialogAction(
+                text = stringResource(android.R.string.cancel),
+                onClick = {
+                    haptic(CouiHapticEffect.Strength)
+                    onDismiss()
+                },
+            ),
+            confirmAction = CouiDialogAction(
+                text = saveLabel,
+                style = CouiDialogActionStyle.Primary,
+                colors = CouiDialogDefaults.primaryActionColors(accent),
+                onClick = {
+                    haptic(CouiHapticEffect.Strength)
+                    onSave(selected)
+                },
+            ),
+        ) {
+            val placeholderBg = COUITheme.colorScheme.surfaceContainer
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp),
-                backgroundMode = TextFieldMode.Line,
-                label = stringResource(R.string.app_whitelist_search),
-                useLabelAsPlaceholder = true,
-                showClearButton = true,
-                lineLimits = TextFieldLineLimits.SingleLine,
-            )
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 180.dp, max = 340.dp),
+                    .nestedScroll(lockScroll)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                itemsIndexed(filtered, key = { _, item -> item.first }) { index, (pkg, label) ->
-                    if (index > 0) {
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                // Squircle search field (suqi8 coui-squircle + TextField)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .squircleBackground(color = placeholderBg, cornerRadius = 18.dp)
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                ) {
+                    TextField(
+                        state = searchState,
+                        modifier = Modifier.fillMaxWidth(),
+                        backgroundMode = TextFieldMode.None,
+                        label = stringResource(R.string.app_whitelist_search),
+                        useLabelAsPlaceholder = true,
+                        showClearButton = true,
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                    )
+                }
+
+                // Liquid-glass ChipTabRow (itoseo) + quick clear pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChipTabRow(
+                        modifier = Modifier.weight(1f),
+                        items = filterItems,
+                        selectedKey = filter,
+                        onSelectedKeyChange = { key ->
+                            haptic(CouiHapticEffect.Strength)
+                            (key as? WhitelistFilter)?.let { filter = it }
+                        },
+                        backdrop = backdrop,
+                        dark = dark,
+                    )
+                    if (selected.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .squircleBackground(color = accent.copy(alpha = 0.14f), cornerRadius = 16.dp)
+                                .clickable {
+                                    haptic(CouiHapticEffect.Strength)
+                                    selected = emptySet()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.app_whitelist_clear),
+                                color = accent,
+                                style = COUITheme.textStyles.body2,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
-                    val checked = pkg in selected
-                    val appIcon by produceState<ImageBitmap?>(initialValue = iconCache[pkg], pkg) {
-                        if (value == null) {
-                            val bmp = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val drawable = context.packageManager.getApplicationIcon(pkg)
-                                    val bitmap = android.graphics.Bitmap.createBitmap(
-                                        iconSizePx, iconSizePx, android.graphics.Bitmap.Config.ARGB_8888,
-                                    )
-                                    val canvas = android.graphics.Canvas(bitmap)
-                                    drawable.setBounds(0, 0, iconSizePx, iconSizePx)
-                                    drawable.draw(canvas)
-                                    bitmap.asImageBitmap()
-                                }.getOrNull()
+                }
+
+                // Grouped COUI 17 24.dp Card (suqi8) + tactile Switch (itoseo) + Squircle icons
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clipToBounds(),
+                    cornerRadius = 24.dp,
+                    insideMargin = PaddingValues(0.dp),
+                    colors = CardDefaults.defaultColors(color = pageColors.card),
+                ) {
+                    when {
+                        loadingApps -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 44.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
-                            if (bmp != null) {
-                                iconCache[pkg] = bmp
-                                value = bmp
+                        }
+                        filtered.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 40.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.app_whitelist_empty),
+                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                    style = COUITheme.textStyles.body2,
+                                )
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 180.dp, max = listMaxHeight)
+                                    .nestedScroll(lockScroll),
+                            ) {
+                                itemsIndexed(filtered, key = { _, item -> item.packageName }) { index, entry ->
+                                    if (index > 0) {
+                                        HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+                                    }
+                                    val checked = entry.packageName in selected
+                                    val toggleApp: (Boolean) -> Unit = { target ->
+                                        if (target != checked) {
+                                            if (!view.performCouiHapticFeedback(CouiHapticFeedback.Switch)) {
+                                                haptic(CouiHapticEffect.Strength)
+                                            }
+                                            selected = if (target) selected + entry.packageName else selected - entry.packageName
+                                        }
+                                    }
+                                    val appIcon by produceState<ImageBitmap?>(
+                                        initialValue = iconCache[entry.packageName],
+                                        entry.packageName,
+                                    ) {
+                                        if (value == null) {
+                                            val bmp = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val drawable = context.packageManager.getApplicationIcon(entry.packageName)
+                                                    val bitmap = android.graphics.Bitmap.createBitmap(
+                                                        iconSizePx, iconSizePx, android.graphics.Bitmap.Config.ARGB_8888,
+                                                    )
+                                                    val canvas = android.graphics.Canvas(bitmap)
+                                                    drawable.setBounds(0, 0, iconSizePx, iconSizePx)
+                                                    drawable.draw(canvas)
+                                                    bitmap.asImageBitmap()
+                                                }.getOrNull()
+                                            }
+                                            if (bmp != null) {
+                                                iconCache[entry.packageName] = bmp
+                                                value = bmp
+                                            }
+                                        }
+                                    }
+                                    BasicComponent(
+                                        title = entry.label,
+                                        summary = entry.packageName,
+                                        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                        onClick = { toggleApp(!checked) },
+                                        startAction = {
+                                            if (appIcon != null) {
+                                                Image(
+                                                    bitmap = appIcon!!,
+                                                    contentDescription = entry.label,
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .squircleClip(cornerRadius = 11.dp),
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .squircleBackground(color = placeholderBg, cornerRadius = 11.dp),
+                                                )
+                                            }
+                                        },
+                                        endActions = {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (entry.isMusicApp) {
+                                                    TagView(
+                                                        text = stringResource(R.string.app_whitelist_filter_music),
+                                                        insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                        colors = TagViewDefaults.tagViewColors(
+                                                            containerColor = accent.copy(alpha = 0.12f),
+                                                            contentColor = accent,
+                                                        ),
+                                                    )
+                                                }
+                                                CouiSwitch(
+                                                    checked = checked,
+                                                    onCheckedChange = null,
+                                                    onDragCheckedChange = toggleApp,
+                                                    hapticFeedbackEnabled = false,
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
-                    CheckboxPreference(
-                        title = label,
-                        summary = pkg,
-                        checked = checked,
-                        onCheckedChange = { isChecked ->
-                            haptic(CouiHapticEffect.Strength)
-                            selected = if (isChecked) selected + pkg else selected - pkg
-                        },
-                        checkboxLocation = CheckboxLocation.End,
-                        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        startAction = {
-                            if (appIcon != null) {
-                                Image(
-                                    bitmap = appIcon!!,
-                                    contentDescription = label,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(8.dp)),
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(placeholderBg),
-                                )
-                            }
-                        },
-                    )
                 }
             }
         }
@@ -1326,6 +1521,117 @@ private fun HomePage(
                 summary = stringResource(R.string.aod_unlock_whitelist_summary),
                 enabled = ready && state.settings.enabled && state.settings.lockscreenBridge,
             )
+            HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+            TactileSwitchPreference(
+                checked = state.settings.customOverlayTuning,
+                onCheckedChange = { app.set(CapsuleSettings.CUSTOM_OVERLAY_TUNING, it) },
+                title = stringResource(R.string.custom_overlay_tuning),
+                summary = stringResource(R.string.custom_overlay_tuning_summary),
+                enabled = ready && state.settings.enabled && (state.settings.lockscreenBridge || state.settings.lockscreenLyricArea),
+            )
+        }
+        val secondRowLabels = listOf(
+            stringResource(R.string.second_row_translation),
+            stringResource(R.string.second_row_romanization),
+            stringResource(R.string.second_row_lyric),
+        )
+        val motionOptions = listOf(
+            LineMotion.NONE to stringResource(R.string.motion_none),
+            LineMotion.UP to stringResource(R.string.motion_up),
+            LineMotion.FADE to stringResource(R.string.motion_fade),
+        )
+        val alignmentLabels = listOf(
+            stringResource(R.string.lyric_align_center),
+            stringResource(R.string.lyric_align_left),
+        )
+        val dividerInset = Modifier.padding(horizontal = DividerDefaults.CardInset)
+        AnimatedVisibility(
+            visible = state.settings.customOverlayTuning,
+            enter = expandVertically(),
+            exit = shrinkVertically(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val aodControlsEnabled = ready && state.settings.enabled && state.settings.lockscreenBridge
+                SettingsGroup(stringResource(R.string.section_aod_custom)) {
+                    TactileSwitchPreference(
+                        checked = state.settings.aodDoubleLine,
+                        onCheckedChange = { app.set(CapsuleSettings.AOD_DOUBLE_LINE, it) },
+                        title = stringResource(R.string.double_line_lyrics),
+                        enabled = aodControlsEnabled,
+                    )
+                    HorizontalDivider(dividerInset)
+                    TuningDropdown(
+                        title = stringResource(R.string.second_row_content),
+                        items = secondRowLabels,
+                        selectedIndex = state.settings.aodSecondRowContent.ordinal,
+                        enabled = aodControlsEnabled && state.settings.aodDoubleLine,
+                        onSelectedIndexChange = { app.setAodSecondRowContent(SecondRowContent.entries[it]) },
+                    )
+                    HorizontalDivider(dividerInset)
+                    TuningDropdown(
+                        title = stringResource(R.string.lyric_alignment),
+                        items = alignmentLabels,
+                        selectedIndex = state.settings.aodLyricAlignment.ordinal,
+                        enabled = aodControlsEnabled,
+                        onSelectedIndexChange = { app.setAodLyricAlignment(LyricAlignment.entries[it]) },
+                    )
+                    HorizontalDivider(dividerInset)
+                    TactileSwitchPreference(
+                        checked = state.settings.aodIntroDots,
+                        onCheckedChange = { app.set(CapsuleSettings.AOD_INTRO_DOTS, it) },
+                        title = stringResource(R.string.lyric_intro_dots),
+                        enabled = aodControlsEnabled,
+                    )
+                    HorizontalDivider(dividerInset)
+                    TuningDropdown(
+                        title = stringResource(R.string.section_motion),
+                        items = motionOptions.map { it.second },
+                        selectedIndex = motionOptions.indexOfFirst { it.first == state.settings.aodMotion }.coerceAtLeast(0),
+                        enabled = aodControlsEnabled,
+                        onSelectedIndexChange = { app.setAodMotion(motionOptions[it].first) },
+                    )
+                }
+                val lsControlsEnabled = ready && state.settings.enabled && state.settings.lockscreenLyricArea
+                SettingsGroup(stringResource(R.string.section_lockscreen_custom)) {
+                    TactileSwitchPreference(
+                        checked = state.settings.lockscreenDoubleLine,
+                        onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_DOUBLE_LINE, it) },
+                        title = stringResource(R.string.double_line_lyrics),
+                        enabled = lsControlsEnabled,
+                    )
+                    HorizontalDivider(dividerInset)
+                    TuningDropdown(
+                        title = stringResource(R.string.second_row_content),
+                        items = secondRowLabels,
+                        selectedIndex = state.settings.lockscreenSecondRowContent.ordinal,
+                        enabled = lsControlsEnabled && state.settings.lockscreenDoubleLine,
+                        onSelectedIndexChange = { app.setLockscreenSecondRowContent(SecondRowContent.entries[it]) },
+                    )
+                    HorizontalDivider(dividerInset)
+                    TuningDropdown(
+                        title = stringResource(R.string.lyric_alignment),
+                        items = alignmentLabels,
+                        selectedIndex = state.settings.lockscreenLyricAlignment.ordinal,
+                        enabled = lsControlsEnabled,
+                        onSelectedIndexChange = { app.setLockscreenLyricAlignment(LyricAlignment.entries[it]) },
+                    )
+                    HorizontalDivider(dividerInset)
+                    TactileSwitchPreference(
+                        checked = state.settings.lockscreenIntroDots,
+                        onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_INTRO_DOTS, it) },
+                        title = stringResource(R.string.lyric_intro_dots),
+                        enabled = lsControlsEnabled,
+                    )
+                    HorizontalDivider(dividerInset)
+                    TuningDropdown(
+                        title = stringResource(R.string.section_motion),
+                        items = motionOptions.map { it.second },
+                        selectedIndex = motionOptions.indexOfFirst { it.first == state.settings.lockscreenMotion }.coerceAtLeast(0),
+                        enabled = lsControlsEnabled,
+                        onSelectedIndexChange = { app.setLockscreenMotion(motionOptions[it].first) },
+                    )
+                }
+            }
         }
     }
 }
@@ -1346,6 +1652,7 @@ private fun LyricsPage(
         LyricSourceMode.AUTO to stringResource(R.string.source_auto),
         LyricSourceMode.APPLE_MUSIC to stringResource(R.string.source_apple_music),
         LyricSourceMode.BETTER_LYRICS to stringResource(R.string.source_better_lyrics),
+        LyricSourceMode.YOUTUBE_MUSIC to stringResource(R.string.source_youtube_music),
         LyricSourceMode.LRCLIB to stringResource(R.string.source_lrclib),
         LyricSourceMode.KUGOU to stringResource(R.string.source_kugou),
         LyricSourceMode.QQ_MUSIC to stringResource(R.string.source_qq_music),
@@ -1745,14 +2052,22 @@ private fun formatLyricTimestamp(ms: Long): String {
 
 @Composable
 private fun FullLyricsDialog(
+    show: Boolean,
     nowPlaying: shop.terramoor.github.io.lyrics.LyricBridgeProvider.Companion.NowPlaying,
     backdrop: CouiBackdrop,
     onDismiss: () -> Unit,
 ) {
+    if (!show) return
+
     val context = LocalContext.current
+    val view = LocalView.current
     val dark = isSystemInDarkTheme()
+    val pageColors = CouiPageDefaults.themeColors()
     val accent = CouiTheme.colorSchemeFor(dark).accent
     val haptic = rememberCouiHaptic()
+    var highlightedIndex by remember(nowPlaying.title, nowPlaying.artist, nowPlaying.lyricsRev) {
+        mutableStateOf(-1)
+    }
     val lines by produceState<List<shop.terramoor.github.io.lyrics.LyricBridgeProvider.Companion.NowPlayingLyricLine>>(
         initialValue = emptyList(),
         nowPlaying.title,
@@ -1763,111 +2078,277 @@ private fun FullLyricsDialog(
             shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingLyrics(context)
         }
     }
-    val sourceLabel = formatNowPlayingSource(nowPlaying.source)
-    CouiDialog(
-        onDismissRequest = onDismiss,
-        dark = dark,
-        placement = CouiDialogPlacement.Bottom,
-        title = nowPlaying.title,
-        material = CouiDialogDefaults.material(dark),
-        backdrop = backdrop,
-        confirmAction = CouiDialogAction(
-            text = stringResource(R.string.full_lyrics_close),
-            onClick = {
-                haptic(CouiHapticEffect.Strength)
-                onDismiss()
-            },
-        ),
+    val coverBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        nowPlaying.title,
+        nowPlaying.artist,
+        nowPlaying.coverRev,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-        ) {
-            Row(
-                modifier = Modifier.padding(bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (nowPlaying.artist.isNotBlank()) {
-                    Text(
-                        text = nowPlaying.artist,
-                        color = COUITheme.colorScheme.onSurfaceSecondary,
-                        style = COUITheme.textStyles.body2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-                TagView(
-                    text = sourceLabel,
-                    insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    colors = TagViewDefaults.tagViewColors(
-                        containerColor = accent.copy(alpha = 0.14f),
-                        contentColor = accent,
-                    ),
-                )
-            }
-            if (lines.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.full_lyrics_empty),
-                        color = COUITheme.colorScheme.onSurfaceSecondary,
-                        style = COUITheme.textStyles.body2,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 400.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                ) {
-                    itemsIndexed(lines, key = { idx, line -> "${line.startMs}_$idx" }) { _, line ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    haptic(CouiHapticEffect.Strength)
-                                    CapsuleSettingsUpdate.publishLiveCommand(
-                                        context,
-                                        CapsuleSettingsUpdate.CMD_SEEK_TO,
-                                        offsetMs = line.startMs,
-                                    )
+        value = withContext(Dispatchers.IO) {
+            shop.terramoor.github.io.lyrics.LyricBridgeProvider.readNowPlayingCover(context)?.asImageBitmap()
+        }
+    }
+    val sourceLabel = formatNowPlayingSource(nowPlaying.source)
+    val copiedToast = stringResource(R.string.full_lyrics_copied)
+    val lockScroll = rememberLockDialogScrollConnection()
+    val listMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.40f).dp.coerceIn(190.dp, 340.dp)
+
+    CompositionLocalProvider(LocalOverscrollFactory provides null) {
+        CouiDialog(
+            onDismissRequest = onDismiss,
+            dark = dark,
+            placement = CouiDialogPlacement.Bottom,
+            title = stringResource(R.string.full_lyrics_title),
+            material = CouiDialogDefaults.material(dark),
+            backdrop = backdrop,
+            dismissAction = if (lines.isNotEmpty()) {
+                CouiDialogAction(
+                    text = stringResource(R.string.full_lyrics_copy),
+                    onClick = {
+                        if (!view.performCouiHapticFeedback(CouiHapticFeedback.Switch)) {
+                            haptic(CouiHapticEffect.Strength)
+                        }
+                        val body = buildString {
+                            append(nowPlaying.title)
+                            if (nowPlaying.artist.isNotBlank()) {
+                                append(" — ").append(nowPlaying.artist)
+                            }
+                            append("\n\n")
+                            lines.forEach { line ->
+                                append(line.text).append('\n')
+                                if (!line.translation.isNullOrBlank()) {
+                                    append(line.translation).append('\n')
                                 }
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text(
-                                text = formatLyricTimestamp(line.startMs),
-                                color = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.7f),
-                                style = COUITheme.textStyles.body2.copy(fontSize = 12.sp),
-                                modifier = Modifier.padding(top = 2.dp),
+                            }
+                        }.trim()
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("Lyrics", body))
+                        Toast.makeText(context, copiedToast, Toast.LENGTH_SHORT).show()
+                    },
+                )
+            } else null,
+            confirmAction = CouiDialogAction(
+                text = stringResource(R.string.full_lyrics_close),
+                style = CouiDialogActionStyle.Primary,
+                colors = CouiDialogDefaults.primaryActionColors(accent),
+                onClick = {
+                    haptic(CouiHapticEffect.Strength)
+                    onDismiss()
+                },
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nestedScroll(lockScroll)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Track Header Card (suqi8 24.dp Card + coui-squircle cover)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 24.dp,
+                    insideMargin = PaddingValues(14.dp),
+                    colors = CardDefaults.defaultColors(color = pageColors.card),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (coverBitmap != null) {
+                            Image(
+                                bitmap = coverBitmap!!,
+                                contentDescription = nowPlaying.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .squircleClip(cornerRadius = 14.dp),
                             )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .squircleBackground(color = accent.copy(alpha = 0.14f), cornerRadius = 14.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = line.text,
-                                    color = COUITheme.colorScheme.onSurface,
-                                    style = COUITheme.textStyles.body1,
-                                    fontWeight = FontWeight.Medium,
+                                    text = "♪",
+                                    color = accent,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
-                                if (!line.translation.isNullOrBlank()) {
-                                    Text(
-                                        text = line.translation,
-                                        color = COUITheme.colorScheme.onSurfaceSecondary,
-                                        style = COUITheme.textStyles.body2,
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = nowPlaying.title,
+                                color = COUITheme.colorScheme.onSurface,
+                                style = COUITheme.textStyles.body1,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (nowPlaying.artist.isNotBlank()) {
+                                Text(
+                                    text = nowPlaying.artist,
+                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                    style = COUITheme.textStyles.body2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TagView(
+                                    text = sourceLabel,
+                                    insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    colors = TagViewDefaults.tagViewColors(
+                                        containerColor = accent.copy(alpha = 0.14f),
+                                        contentColor = accent,
+                                    ),
+                                )
+                                if (nowPlaying.wordTimed) {
+                                    TagView(
+                                        text = stringResource(R.string.now_playing_word_timed),
+                                        insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        colors = TagViewDefaults.tagViewColors(
+                                            containerColor = COUITheme.colorScheme.surfaceContainer,
+                                            contentColor = COUITheme.colorScheme.onSurfaceSecondary,
+                                        ),
                                     )
+                                }
+                                if (lines.isNotEmpty()) {
+                                    TagView(
+                                        text = stringResource(R.string.full_lyrics_line_count, lines.size),
+                                        insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        colors = TagViewDefaults.tagViewColors(
+                                            containerColor = COUITheme.colorScheme.surfaceContainer,
+                                            contentColor = COUITheme.colorScheme.onSurfaceSecondary,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (lines.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.full_lyrics_tap_to_seek),
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        style = COUITheme.textStyles.body2.copy(fontSize = 12.sp),
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                }
+
+                // Full Lyrics List Card (suqi8 24.dp Card + coui-squircle rows + Oplus haptic)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clipToBounds(),
+                    cornerRadius = 24.dp,
+                    insideMargin = PaddingValues(vertical = 6.dp),
+                    colors = CardDefaults.defaultColors(color = pageColors.card),
+                ) {
+                    if (lines.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.full_lyrics_empty),
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                                style = COUITheme.textStyles.body2,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 190.dp, max = listMaxHeight)
+                                .nestedScroll(lockScroll),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            itemsIndexed(lines, key = { idx, line -> "${line.startMs}_$idx" }) { idx, line ->
+                                val isActive = idx == highlightedIndex
+                                val rowBg by animateColorAsState(
+                                    targetValue = if (isActive) accent.copy(alpha = 0.12f) else Color.Transparent,
+                                    label = "lyricRowBg",
+                                )
+                                val primaryColor by animateColorAsState(
+                                    targetValue = if (isActive) accent else COUITheme.colorScheme.onSurface,
+                                    label = "lyricPrimaryColor",
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .squircleBackground(color = rowBg, cornerRadius = 14.dp)
+                                        .squircleClip(cornerRadius = 14.dp)
+                                        .clickable {
+                                            highlightedIndex = idx
+                                            if (!view.performCouiHapticFeedback(CouiHapticFeedback.Switch)) {
+                                                haptic(CouiHapticEffect.Strength)
+                                            }
+                                            CapsuleSettingsUpdate.publishLiveCommand(
+                                                context,
+                                                CapsuleSettingsUpdate.CMD_SEEK_TO,
+                                                offsetMs = line.startMs,
+                                            )
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .squircleBackground(
+                                                color = if (isActive) accent.copy(alpha = 0.16f)
+                                                else COUITheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                                cornerRadius = 7.dp,
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = formatLyricTimestamp(line.startMs),
+                                            color = if (isActive) accent else COUITheme.colorScheme.onSurfaceSecondary,
+                                            style = COUITheme.textStyles.body2.copy(fontSize = 11.sp),
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = line.text,
+                                            color = primaryColor,
+                                            style = COUITheme.textStyles.body1.copy(
+                                                fontSize = 15.5.sp,
+                                                lineHeight = 22.sp,
+                                            ),
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                        )
+                                        if (!line.translation.isNullOrBlank()) {
+                                            Text(
+                                                text = line.translation,
+                                                color = if (isActive) accent.copy(alpha = 0.85f) else COUITheme.colorScheme.onSurfaceSecondary,
+                                                style = COUITheme.textStyles.body2.copy(
+                                                    fontSize = 13.sp,
+                                                    lineHeight = 18.sp,
+                                                ),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1884,8 +2365,12 @@ private fun formatNowPlayingSource(rawSource: String): String = when (val s = ra
     "player" -> stringResource(R.string.now_playing_source_player)
     "apple-music" -> "Apple Music"
     "better-lyrics", "binimum", "boidu" -> "Better Lyrics"
+    "youtube-music" -> "YouTube Music"
+    "ytmusic-lyricfind" -> "YT Music · LyricFind"
+    "ytmusic-musixmatch" -> "YT Music · Musixmatch"
     "lrclib" -> "LRCLIB"
     "kugou", "kugou-krc" -> "KuGou"
+    "qq-music" -> "QQ Music"
     "lyrics.ovh" -> "Lyrics.ovh"
     else -> when {
         s.startsWith("lyricsplus") -> "LyricsPlus"

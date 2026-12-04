@@ -40,6 +40,17 @@ internal object CapsuleBackup {
             .put(CapsuleSettings.LOCKSCREEN_BRIDGE, settings.lockscreenBridge)
             .put(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, settings.lockscreenLyricArea)
             .put(CapsuleSettings.AOD_UNLOCK_WHITELIST, settings.aodUnlockWhitelist)
+            .put(CapsuleSettings.CUSTOM_OVERLAY_TUNING, settings.customOverlayTuning)
+            .put(CapsuleSettings.AOD_DOUBLE_LINE, settings.aodDoubleLine)
+            .put(CapsuleSettings.AOD_SECOND_ROW_CONTENT, settings.aodSecondRowContent.name)
+            .put(CapsuleSettings.AOD_INTRO_DOTS, settings.aodIntroDots)
+            .put(CapsuleSettings.AOD_MOTION, settings.aodMotion.name)
+            .put(CapsuleSettings.AOD_LYRIC_ALIGNMENT, settings.aodLyricAlignment.name)
+            .put(CapsuleSettings.LOCKSCREEN_DOUBLE_LINE, settings.lockscreenDoubleLine)
+            .put(CapsuleSettings.LOCKSCREEN_SECOND_ROW_CONTENT, settings.lockscreenSecondRowContent.name)
+            .put(CapsuleSettings.LOCKSCREEN_INTRO_DOTS, settings.lockscreenIntroDots)
+            .put(CapsuleSettings.LOCKSCREEN_MOTION, settings.lockscreenMotion.name)
+            .put(CapsuleSettings.LOCKSCREEN_LYRIC_ALIGNMENT, settings.lockscreenLyricAlignment.name)
             .put(CapsuleSettings.AUTO_CLEAR_CACHE, settings.autoClearCache)
             .put(CapsuleSettings.APP_WHITELIST_ENABLED, settings.appWhitelistEnabled)
             .put(CapsuleSettings.APP_WHITELIST_PACKAGES, CapsuleSettings.encodePackageSet(settings.appWhitelistPackages))
@@ -109,6 +120,21 @@ internal object CapsuleBackup {
             lockscreenBridge = if (data.has(CapsuleSettings.LOCKSCREEN_BRIDGE)) data.optBoolean(CapsuleSettings.LOCKSCREEN_BRIDGE, lyrics.lockscreenBridge) else lyrics.lockscreenBridge,
             lockscreenLyricArea = if (data.has(CapsuleSettings.LOCKSCREEN_LYRIC_AREA)) data.optBoolean(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, lyrics.lockscreenLyricArea) else lyrics.lockscreenLyricArea,
             aodUnlockWhitelist = if (data.has(CapsuleSettings.AOD_UNLOCK_WHITELIST)) data.optBoolean(CapsuleSettings.AOD_UNLOCK_WHITELIST, lyrics.aodUnlockWhitelist) else lyrics.aodUnlockWhitelist,
+            customOverlayTuning = if (data.has(CapsuleSettings.CUSTOM_OVERLAY_TUNING)) data.optBoolean(CapsuleSettings.CUSTOM_OVERLAY_TUNING, lyrics.customOverlayTuning) else lyrics.customOverlayTuning,
+            aodDoubleLine = if (data.has(CapsuleSettings.AOD_DOUBLE_LINE)) data.optBoolean(CapsuleSettings.AOD_DOUBLE_LINE, lyrics.aodDoubleLine) else lyrics.aodDoubleLine,
+            aodSecondRowContent = data.optString(CapsuleSettings.AOD_SECOND_ROW_CONTENT, "")
+                .let { name -> SecondRowContent.entries.firstOrNull { it.name == name } ?: lyrics.aodSecondRowContent },
+            aodIntroDots = if (data.has(CapsuleSettings.AOD_INTRO_DOTS)) data.optBoolean(CapsuleSettings.AOD_INTRO_DOTS, lyrics.aodIntroDots) else lyrics.aodIntroDots,
+            aodMotion = LineMotion.fromStored(data.optString(CapsuleSettings.AOD_MOTION, "")) ?: lyrics.aodMotion,
+            aodLyricAlignment = data.optString(CapsuleSettings.AOD_LYRIC_ALIGNMENT, "")
+                .let { name -> LyricAlignment.entries.firstOrNull { it.name == name } ?: lyrics.aodLyricAlignment },
+            lockscreenDoubleLine = if (data.has(CapsuleSettings.LOCKSCREEN_DOUBLE_LINE)) data.optBoolean(CapsuleSettings.LOCKSCREEN_DOUBLE_LINE, lyrics.lockscreenDoubleLine) else lyrics.lockscreenDoubleLine,
+            lockscreenSecondRowContent = data.optString(CapsuleSettings.LOCKSCREEN_SECOND_ROW_CONTENT, "")
+                .let { name -> SecondRowContent.entries.firstOrNull { it.name == name } ?: lyrics.lockscreenSecondRowContent },
+            lockscreenIntroDots = if (data.has(CapsuleSettings.LOCKSCREEN_INTRO_DOTS)) data.optBoolean(CapsuleSettings.LOCKSCREEN_INTRO_DOTS, lyrics.lockscreenIntroDots) else lyrics.lockscreenIntroDots,
+            lockscreenMotion = LineMotion.fromStored(data.optString(CapsuleSettings.LOCKSCREEN_MOTION, "")) ?: lyrics.lockscreenMotion,
+            lockscreenLyricAlignment = data.optString(CapsuleSettings.LOCKSCREEN_LYRIC_ALIGNMENT, "")
+                .let { name -> LyricAlignment.entries.firstOrNull { it.name == name } ?: lyrics.lockscreenLyricAlignment },
             autoClearCache = if (data.has(CapsuleSettings.AUTO_CLEAR_CACHE)) data.optBoolean(CapsuleSettings.AUTO_CLEAR_CACHE, lyrics.autoClearCache) else lyrics.autoClearCache,
             appWhitelistEnabled = if (data.has(CapsuleSettings.APP_WHITELIST_ENABLED)) data.optBoolean(CapsuleSettings.APP_WHITELIST_ENABLED, lyrics.appWhitelistEnabled) else lyrics.appWhitelistEnabled,
             appWhitelistPackages = if (data.has(CapsuleSettings.APP_WHITELIST_PACKAGES)) CapsuleSettings.decodePackageSet(data.optString(CapsuleSettings.APP_WHITELIST_PACKAGES, "")) else lyrics.appWhitelistPackages,
@@ -159,6 +185,17 @@ internal fun SharedPreferences.Editor.writeSettings(settings: CapsuleSettings) {
     putBoolean(CapsuleSettings.LOCKSCREEN_BRIDGE, settings.lockscreenBridge)
     putBoolean(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, settings.lockscreenLyricArea)
     putBoolean(CapsuleSettings.AOD_UNLOCK_WHITELIST, settings.aodUnlockWhitelist)
+    putBoolean(CapsuleSettings.CUSTOM_OVERLAY_TUNING, settings.customOverlayTuning)
+    putBoolean(CapsuleSettings.AOD_DOUBLE_LINE, settings.aodDoubleLine)
+    putString(CapsuleSettings.AOD_SECOND_ROW_CONTENT, settings.aodSecondRowContent.name)
+    putBoolean(CapsuleSettings.AOD_INTRO_DOTS, settings.aodIntroDots)
+    putString(CapsuleSettings.AOD_MOTION, settings.aodMotion.name)
+    putString(CapsuleSettings.AOD_LYRIC_ALIGNMENT, settings.aodLyricAlignment.name)
+    putBoolean(CapsuleSettings.LOCKSCREEN_DOUBLE_LINE, settings.lockscreenDoubleLine)
+    putString(CapsuleSettings.LOCKSCREEN_SECOND_ROW_CONTENT, settings.lockscreenSecondRowContent.name)
+    putBoolean(CapsuleSettings.LOCKSCREEN_INTRO_DOTS, settings.lockscreenIntroDots)
+    putString(CapsuleSettings.LOCKSCREEN_MOTION, settings.lockscreenMotion.name)
+    putString(CapsuleSettings.LOCKSCREEN_LYRIC_ALIGNMENT, settings.lockscreenLyricAlignment.name)
     remove("prevent_capsule_collapse")
     putBoolean(CapsuleSettings.AUTO_CLEAR_CACHE, settings.autoClearCache)
     putBoolean(CapsuleSettings.APP_WHITELIST_ENABLED, settings.appWhitelistEnabled)

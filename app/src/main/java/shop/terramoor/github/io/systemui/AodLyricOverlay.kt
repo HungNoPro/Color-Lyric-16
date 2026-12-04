@@ -28,6 +28,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import shop.terramoor.github.io.lyrics.LyricCountdown
+import shop.terramoor.github.io.settings.LineMotion
+import shop.terramoor.github.io.settings.LyricAlignment
 import java.lang.ref.WeakReference
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -93,6 +95,7 @@ internal class AodLyricOverlay(
     private var lastTranslation: String? = null
     private var lastNext: String? = null
     private var lastCountdown: LyricCountdown? = null
+    private var lastAlignment: LyricAlignment = LyricAlignment.CENTER
     private var lastArtworkId: Int = 0
     private var lastShowingOverlay: Boolean = false
     @Volatile
@@ -434,6 +437,8 @@ internal class AodLyricOverlay(
         countdown: LyricCountdown? = null,
         positionMs: Long = 0L,
         nextLineDelayMs: Long? = null,
+        motion: LineMotion = LineMotion.UP,
+        alignment: LyricAlignment = LyricAlignment.CENTER,
     ) {
         val host = hostRef.get() ?: return
         if (!host.isAttachedToWindow) return
@@ -487,6 +492,7 @@ internal class AodLyricOverlay(
             lastTranslation != cleanTranslation ||
             lastNext != cleanNext ||
             lastCountdown != countdown ||
+            lastAlignment != alignment ||
             lastArtworkId != artworkId ||
             root.visibility != View.VISIBLE ||
             nativeRoot?.visibility == View.VISIBLE
@@ -555,25 +561,28 @@ internal class AodLyricOverlay(
                 if (dv.visibility != View.GONE) dv.visibility = View.GONE
             }
             if (pair != null) {
-                val shouldScrollUp = !enteringOverlay && stageSwitched && lastMain != null && lastCountdown == null
-                if (shouldScrollUp) {
+                val shouldAnimateSwitch = !enteringOverlay && stageSwitched && lastMain != null && lastCountdown == null && motion != LineMotion.NONE
+                if (shouldAnimateSwitch) {
                     val outgoing = pair[activeSlotIdx]
                     val nextIdx = 1 - activeSlotIdx
                     val incoming = pair[nextIdx]
                     activeSlotIdx = nextIdx
 
-                    bindSlot(incoming, cleanMain, cleanTranslation, cleanNext, host)
-                    startScrollAnimation(outgoing.column, incoming.column, LINE_SLIDE_DISTANCE_DP * density, host)
-                } else if (!enteringOverlay && stageSwitched) {
+                    bindSlot(incoming, cleanMain, cleanTranslation, cleanNext, host, alignment)
+                    startScrollAnimation(outgoing.column, incoming.column, LINE_SLIDE_DISTANCE_DP * density, host, motion)
+                } else if (!enteringOverlay && stageSwitched && motion != LineMotion.NONE) {
                     val activeSlot = pair[activeSlotIdx]
                     val inactiveSlot = pair[1 - activeSlotIdx]
                     cancelScrollAnimation()
                     if (inactiveSlot.column.visibility != View.INVISIBLE) inactiveSlot.column.visibility = View.INVISIBLE
-                    bindSlot(activeSlot, cleanMain, cleanTranslation, cleanNext, host)
-                    startScrollAnimation(null, activeSlot.column, LINE_SLIDE_DISTANCE_DP * density, host)
+                    bindSlot(activeSlot, cleanMain, cleanTranslation, cleanNext, host, alignment)
+                    startScrollAnimation(null, activeSlot.column, LINE_SLIDE_DISTANCE_DP * density, host, motion)
                 } else {
                     val activeSlot = pair[activeSlotIdx]
-                    bindSlot(activeSlot, cleanMain, cleanTranslation, cleanNext, host)
+                    if (motion == LineMotion.NONE && stageSwitched) {
+                        cancelScrollAnimation()
+                    }
+                    bindSlot(activeSlot, cleanMain, cleanTranslation, cleanNext, host, alignment)
                     if (scrollAnimator?.isRunning != true) {
                         val inactiveSlot = pair[1 - activeSlotIdx]
                         if (inactiveSlot.column.visibility != View.INVISIBLE) inactiveSlot.column.visibility = View.INVISIBLE
@@ -602,6 +611,7 @@ internal class AodLyricOverlay(
         lastTranslation = cleanTranslation
         lastNext = cleanNext
         lastCountdown = countdown
+        lastAlignment = alignment
         lastArtworkId = artworkId
         lastShowingOverlay = true
 
@@ -621,11 +631,16 @@ internal class AodLyricOverlay(
         cleanTranslation: String?,
         cleanNext: String?,
         host: ViewGroup,
+        alignment: LyricAlignment,
     ) {
         if (slot.mainTv.text?.toString() != cleanMain) slot.mainTv.text = cleanMain
         if (slot.mainTv.visibility != View.VISIBLE) slot.mainTv.visibility = View.VISIBLE
         applyOptionalText(slot.translationTv, cleanTranslation)
         applyOptionalText(slot.nextTv, cleanNext)
+        if (alignment == LyricAlignment.LEFT) {
+            if (slot.column.translationX != 0f) slot.column.translationX = 0f
+            return
+        }
         val vp = lyricViewport
         val colPad = slot.column.paddingLeft + slot.column.paddingRight
         val availW = ((vp?.width ?: 0) - (vp?.paddingLeft ?: 0) - (vp?.paddingRight ?: 0) - colPad).takeIf { it > 0 }
@@ -653,9 +668,14 @@ internal class AodLyricOverlay(
         incoming: View,
         slidePx: Float,
         host: ViewGroup,
+        motion: LineMotion = LineMotion.UP,
     ) {
         cancelScrollAnimation()
         val vp = lyricViewport ?: return
+        val effectiveSlide = if (motion == LineMotion.UP) slidePx else 0f
+        val startScale = if (motion == LineMotion.UP) 0.98f else 1f
+        val outScaleDrop = if (motion == LineMotion.UP) 0.03f else 0f
+        val inScaleGain = if (motion == LineMotion.UP) 0.02f else 0f
 
         outgoing?.let {
             it.visibility = View.VISIBLE
@@ -665,10 +685,10 @@ internal class AodLyricOverlay(
             it.scaleY = 1f
         }
         incoming.visibility = View.VISIBLE
-        incoming.translationY = slidePx
+        incoming.translationY = effectiveSlide
         incoming.alpha = 0f
-        incoming.scaleX = 0.98f
-        incoming.scaleY = 0.98f
+        incoming.scaleX = startScale
+        incoming.scaleY = startScale
         vp.invalidate()
         host.invalidate()
 
@@ -678,15 +698,15 @@ internal class AodLyricOverlay(
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
                 outgoing?.let {
-                    it.translationY = -slidePx * t
+                    it.translationY = -effectiveSlide * t
                     it.alpha = (1f - t).coerceIn(0f, 1f)
-                    val s = 1f - 0.03f * t
+                    val s = 1f - outScaleDrop * t
                     it.scaleX = s
                     it.scaleY = s
                 }
-                incoming.translationY = slidePx * (1f - t)
+                incoming.translationY = effectiveSlide * (1f - t)
                 incoming.alpha = t.coerceIn(0f, 1f)
-                val inScale = 0.98f + 0.02f * t
+                val inScale = startScale + inScaleGain * t
                 incoming.scaleX = inScale
                 incoming.scaleY = inScale
                 vp.invalidate()

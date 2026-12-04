@@ -2,12 +2,16 @@ package shop.terramoor.github.io.systemui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import shop.terramoor.github.io.lyrics.LyricFrame
 import shop.terramoor.github.io.lyrics.PlaybackClock
@@ -27,6 +31,20 @@ internal class CapsuleLabels(
     private val density = capsule.resources.displayMetrics.density
     private val strip = CapsuleLyricStrip(density)
     private val coverVisibility = NativeSlotVisibility(target.artwork)
+    private var savedCoverOutlineSaved = false
+    private var savedCoverOutlineProvider: ViewOutlineProvider? = null
+    private var savedCoverClipToOutline = false
+    private val circularCoverOutlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            val w = view.width
+            val h = view.height
+            if (w <= 0 || h <= 0) return
+            val size = minOf(w, h)
+            val left = (w - size) / 2
+            val top = (h - size) / 2
+            outline.setOval(left, top, left + size, top + size)
+        }
+    }
     private val leftSectionVisibility = target.leftSection
         ?.takeIf { it !== capsule && it !== target.artwork && it !== target.title.frame && it !== target.translation.frame }
         ?.let(::NativeSlotVisibility)
@@ -45,6 +63,11 @@ internal class CapsuleLabels(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private var artwork: Bitmap? = null
+    private var coverArtwork: Bitmap? = null
+    private val coverPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val coverSrcRect = Rect()
+    private val coverRect = RectF()
+    private val coverClip = Path()
     private var ink = LyricInk.WHITE
     private var dimAlpha = 0
     private var displayLine: LyricFrame? = null
@@ -69,7 +92,15 @@ internal class CapsuleLabels(
     private val clip = Path()
     private val location = IntArray(2)
 
-    val hasCustomContent: Boolean get() = displayLine != null || artwork != null
+    private fun resolvedCoverBitmap(): Bitmap? {
+        coverArtwork?.takeUnless { it.isRecycled }?.let { return it }
+        return (target.artwork as? android.widget.ImageView)?.drawable?.let(::artworkBitmap)?.takeUnless { it.isRecycled }
+    }
+
+    private val drawsCustomCover: Boolean
+        get() = displaySettings?.showCover == true && resolvedCoverBitmap() != null
+
+    val hasCustomContent: Boolean get() = displayLine != null || artwork != null || drawsCustomCover
     val hasInterludeViewport: Boolean get() = displayLine?.countdown?.isIntro == false
     val viewportWidth: Int get() = (capsule.width - viewport.inset * 2).coerceAtLeast(0)
     val coverAnchorX: Float? get() = viewport.coverAnchorX
@@ -87,6 +118,7 @@ internal class CapsuleLabels(
     fun render(
         frame: LyricFrame?, settings: CapsuleSettings, artwork: Bitmap?,
         clock: PlaybackClock? = null, ink: LyricInk = LyricInk.WHITE, trackIdentity: Any? = null,
+        coverArt: Bitmap? = null,
     ) {
         if (pauseCollapseStartedAt != null) {
             pauseCollapseStartedAt = null
@@ -120,6 +152,7 @@ internal class CapsuleLabels(
             trackInfoMarquee.reset()
         }
         val changed = displayLine != line || displaySettings != settings || this.artwork !== artwork ||
+            this.coverArtwork !== coverArt ||
             this.clock != clock || this.ink != ink || trackInfoVisibilityChanged
         val isTrackSwitch = displayTrackIdentity != null && trackIdentity != null && displayTrackIdentity !== trackIdentity
         if (displayLine?.countdown != line?.countdown || displayTrackIdentity !== trackIdentity ||
@@ -136,8 +169,9 @@ internal class CapsuleLabels(
         displayLine = line
         displayTrackIdentity = trackIdentity
         displaySettings = settings
-        enforceNativeVisibility()
         this.artwork = artwork
+        this.coverArtwork = coverArt
+        enforceNativeVisibility()
         this.ink = ink
         dimAlpha = alpha(settings[CapsuleTuning.ARTWORK_DIM])
         if (changed) {
@@ -171,7 +205,14 @@ internal class CapsuleLabels(
         }
         val position = clock?.position(now) ?: line.startMs
         val lens = resolveCamera(includeWindowFallback = true)
-        val leading = capsuleLyricsLeft(layoutLeft(target.artwork, 0f) + target.artwork.width, density, settings)
+        val customCover = drawsCustomCover
+        val coverRightBase = if (customCover) {
+            val coverSize = (height * CUSTOM_COVER_RATIO).coerceAtMost(height - 4f * density).coerceAtLeast(1f)
+            (height - coverSize) / 2f + coverSize
+        } else {
+            layoutLeft(target.artwork, 0f) + target.artwork.width
+        }
+        val leading = capsuleLyricsLeft(coverRightBase, density, settings)
         val trailing = if (settings.showWaveform) {
             maxOf(target.waveform.width.toFloat(), width - layoutLeft(target.waveform, width.toFloat()))
         } else 3f * density
@@ -183,7 +224,7 @@ internal class CapsuleLabels(
         val (interludeInset, settling) = interludeViewportInset(width, requested, now - startedAt)
         val nativeInset = animatedWidth?.let { nativeCapsuleClipLeft(width, it) } ?: 0
         val inset = maxOf(interludeInset, nativeInset).coerceAtMost((width - 1) / 2)
-        if (!viewport.apply(inset, settings.showCover, settings.showWaveform, followEdge = resumeInterlude)) {
+        if (!viewport.apply(inset, moveLeading = settings.showCover && !customCover, moveTrailing = settings.showWaveform, followEdge = resumeInterlude)) {
             suspendViewport()
             return false
         }
@@ -246,7 +287,7 @@ internal class CapsuleLabels(
         val showWaveform = settings?.showWaveform != false
         val maxInset = compactMaxInset(width, showCover, showWaveform)
         val inset = (maxInset * shrink).roundToInt().coerceAtMost((width - 1) / 2)
-        viewport.apply(inset, moveLeading = showCover, moveTrailing = showWaveform, followEdge = false)
+        viewport.apply(inset, moveLeading = showCover && !drawsCustomCover, moveTrailing = showWaveform, followEdge = false)
         capsule.postInvalidateOnAnimation()
         return true
     }
@@ -271,7 +312,7 @@ internal class CapsuleLabels(
         val showWaveform = settings?.showWaveform != false
         val maxInset = compactMaxInset(width, showCover, showWaveform)
         val inset = (maxInset * ease).roundToInt().coerceAtMost((width - 1) / 2)
-        viewport.apply(inset, moveLeading = showCover, moveTrailing = showWaveform, followEdge = false)
+        viewport.apply(inset, moveLeading = showCover && !drawsCustomCover, moveTrailing = showWaveform, followEdge = false)
         capsule.postInvalidateOnAnimation()
         return true
     }
@@ -286,7 +327,8 @@ internal class CapsuleLabels(
 
     fun draw(canvas: Canvas, animatedWidth: Int?): String {
         if (!capsule.isShown) return "CAPSULE_HIDDEN"
-        if (displayLine == null && artwork == null) return "NO_LYRIC_OR_ARTWORK"
+        val customCover = if (displaySettings?.showCover == true) resolvedCoverBitmap() else null
+        if (displayLine == null && artwork == null && customCover == null) return "NO_LYRIC_OR_ARTWORK"
         // Re-enforce cover/waveform hiding right before child views draw to eliminate OEM flicker.
         enforceNativeVisibility()
         val width = capsule.width
@@ -337,6 +379,28 @@ internal class CapsuleLabels(
                     }
                 }
             }
+            var customCoverRight: Float? = null
+            if (customCover != null) {
+                val coverSize = (height * CUSTOM_COVER_RATIO).coerceAtMost(height - 4f * density).coerceAtLeast(1f)
+                val coverMargin = (height - coverSize) / 2f
+                coverRect.set(
+                    area.left + coverMargin,
+                    coverMargin,
+                    area.left + coverMargin + coverSize,
+                    coverMargin + coverSize,
+                )
+                artworkCrop(customCover, 1f, coverSrcRect)
+                coverClip.rewind()
+                coverClip.addOval(coverRect, Path.Direction.CW)
+                val coverSave = canvas.save()
+                try {
+                    canvas.clipPath(coverClip)
+                    canvas.drawBitmap(customCover, coverSrcRect, coverRect, coverPaint)
+                } finally {
+                    canvas.restoreToCount(coverSave)
+                }
+                customCoverRight = coverMargin + coverSize
+            }
             val lyricOpacity = when {
                 collapseT != null -> (1f - collapseT * 2.2f).coerceIn(0f, 1f)
                 bounceShrink != null -> (1f - bounceShrink * 1.35f).coerceIn(0f, 1f)
@@ -349,16 +413,15 @@ internal class CapsuleLabels(
             val line = displayLine ?: return "ARTWORK_ONLY"
             val settings = displaySettings ?: return "ARTWORK_ONLY"
             val lens = resolveCamera(line.countdown != null || line.priorCountdown != null || settings.cameraWordAvoidance)
-            val iconStart = layoutLeft(target.artwork, 0f)
+            val coverRightBase = customCoverRight ?: (layoutLeft(target.artwork, 0f) + target.artwork.width)
             val rightShift = alignTrailingSection(width)
             val waveformLeft = (layoutLeft(target.waveform, width.toFloat()) + rightShift).coerceIn(0f, width.toFloat())
-            val left = capsuleLyricsLeft(iconStart + target.artwork.width, density, settings) + inset
+            val left = capsuleLyricsLeft(coverRightBase, density, settings) + inset
             val right = capsuleLyricsRight(width.toFloat(), waveformLeft, density, settings) - inset
             val timing = clock
             val rawPosition = if (line.isTrackInfo) now else viewportPosition ?: timing?.position(now) ?: line.startMs
             val position = if (!line.isTrackInfo && viewportPosition == null && timing?.moving == true && vocalModulator != null) {
-                val lineEnd = line.endMs ?: (line.startMs + 6_000L)
-                vocalModulator.invoke(rawPosition, line.startMs, lineEnd, now)
+                vocalModulator.invoke(rawPosition, line.startMs, line.endMs, now)
             } else rawPosition
             val settled = animatedWidth == null && bounceShrink == null && abs(width - capsule.measuredWidth) <= 1
             val redrawDelay = strip.draw(
@@ -509,10 +572,36 @@ internal class CapsuleLabels(
         if (filler.parent === frame) frame.removeView(filler)
     }
 
+    private fun applyCircularCoverOutline(active: Boolean) {
+        val art = target.artwork
+        if (active) {
+            if (!savedCoverOutlineSaved) {
+                savedCoverOutlineProvider = art.outlineProvider
+                savedCoverClipToOutline = art.clipToOutline
+                savedCoverOutlineSaved = true
+            }
+            if (art.outlineProvider !== circularCoverOutlineProvider) {
+                art.outlineProvider = circularCoverOutlineProvider
+            }
+            if (!art.clipToOutline) {
+                art.clipToOutline = true
+            }
+            art.invalidateOutline()
+        } else if (savedCoverOutlineSaved) {
+            art.outlineProvider = savedCoverOutlineProvider
+            art.clipToOutline = savedCoverClipToOutline
+            savedCoverOutlineProvider = null
+            savedCoverOutlineSaved = false
+            art.invalidateOutline()
+        }
+    }
+
     fun enforceNativeVisibility() {
         val settings = displaySettings ?: return
-        coverVisibility.apply(!settings.showCover)
-        leftSectionVisibility?.apply(!settings.showCover)
+        val hideNativeCover = !settings.showCover || drawsCustomCover
+        coverVisibility.apply(hideNativeCover)
+        leftSectionVisibility?.apply(hideNativeCover)
+        applyCircularCoverOutline(settings.showCover && !drawsCustomCover)
         waveformVisibility.apply(!settings.showWaveform)
         rightSectionVisibility?.apply(!settings.showWaveform)
         val hideStock = displayLine != null
@@ -535,6 +624,7 @@ internal class CapsuleLabels(
         if (displaySettings == null) return
         displaySettings = null
         capsule.removeCallbacks(redrawContent)
+        applyCircularCoverOutline(false)
         coverVisibility.restore()
         leftSectionVisibility?.restore()
         waveformVisibility.restore()
@@ -545,6 +635,7 @@ internal class CapsuleLabels(
         displayLine = null
         displayTrackIdentity = null
         artwork = null
+        coverArtwork = null
         clock = null
         trackInfoShown = false
         trackInfoMarquee.reset()
@@ -554,6 +645,7 @@ internal class CapsuleLabels(
     private fun alpha(percent: Int): Int = (percent * 255 + 50) / 100
 
     private companion object {
+        const val CUSTOM_COVER_RATIO = 74f / 105f
         const val PAUSE_COLLAPSE_DURATION_MS = 280L
         const val TRACK_BOUNCE_DURATION_MS = 420L
         const val TRACK_BOUNCE_SHRINK_RATIO = 0.38f

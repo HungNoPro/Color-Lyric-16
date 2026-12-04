@@ -22,17 +22,21 @@ internal enum class PreviewLanguage(
     @ArrayRes private val lyrics: Int,
     @ArrayRes private val translation: Int = R.array.preview_lyrics_chinese,
     @DrawableRes val cover: Int = 0,
+    @ArrayRes private val romanization: Int = 0,
 ) {
     JAPANESE(R.string.preview_japanese, R.array.preview_lyrics_japanese,
-        R.array.preview_lyrics_japanese_chinese, R.drawable.preview_tsukuyomi_step),
+        R.array.preview_lyrics_japanese_chinese, R.drawable.preview_tsukuyomi_step,
+        R.array.preview_lyrics_japanese_romanization),
     ENGLISH(R.string.preview_english, R.array.preview_lyrics_english),
-    KOREAN(R.string.preview_korean, R.array.preview_lyrics_korean),
+    KOREAN(R.string.preview_korean, R.array.preview_lyrics_korean,
+        romanization = R.array.preview_lyrics_korean_romanization),
     NO_SYNC_LYRICS(R.string.preview_no_sync_lyrics, 0);
 
     fun timeline(resources: Resources, intro: Boolean = false): Timeline? {
         if (this == NO_SYNC_LYRICS) return null
         val originals = resources.getStringArray(lyrics)
         val translations = resources.getStringArray(translation)
+        val romanizations = if (romanization != 0) resources.getStringArray(romanization) else null
         val lead = if (intro) PREVIEW_INTRO_MS else 0L
         val lines = lineStarts.mapIndexed { index, time ->
             val start = time + lead
@@ -51,7 +55,7 @@ internal enum class PreviewLanguage(
                 LyricWord(range.first, ranges.getOrNull(i + 1)?.first ?: text.length,
                     start + (end - start) * i / ranges.size, start + (end - start) * (i + 1) / ranges.size)
             }
-            LyricLine(start, text, translations[index], end, words)
+            LyricLine(start, text, translations[index], end, words, romanization = romanizations?.getOrNull(index))
         }
         return Timeline.fromLines(lines)
     }

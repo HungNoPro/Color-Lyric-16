@@ -9,6 +9,7 @@ internal data class LyricLine(
     val endMs: Long? = null,
     val words: List<LyricWord> = emptyList(),
     val isInstrumentalGap: Boolean = false,
+    val romanization: String? = null,
 )
 
 internal class Timeline private constructor(
@@ -73,6 +74,23 @@ internal class Timeline private constructor(
             if (translated != null && line.translation.isNullOrBlank()) {
                 changed = true
                 line.copy(translation = translated)
+            } else {
+                line
+            }
+        }
+        return if (changed) Timeline(updated) else this
+    }
+
+    internal fun withRomanizations(romanizations: List<String?>): Timeline {
+        if (romanizations.isEmpty()) return this
+        var changed = false
+        val updated = lines.mapIndexed { index, line ->
+            val roman = romanizations.getOrNull(index)?.trim()?.takeIf {
+                it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true)
+            }
+            if (roman != null && line.romanization.isNullOrBlank()) {
+                changed = true
+                line.copy(romanization = roman)
             } else {
                 line
             }

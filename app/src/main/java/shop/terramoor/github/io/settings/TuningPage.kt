@@ -149,14 +149,21 @@ internal fun TuningPage(
                     enabled = ready,
                 )
                 HorizontalDivider(divider)
+                val showAnnotationOptions = settings.doubleLine &&
+                    (settings.secondRowContent == SecondRowContent.TRANSLATION ||
+                        settings.secondRowContent == SecondRowContent.ROMANIZATION)
                 TuningDropdown(
                     title = stringResource(R.string.second_row_content),
-                    items = listOf(stringResource(R.string.second_row_translation), stringResource(R.string.second_row_lyric)),
+                    items = listOf(
+                        stringResource(R.string.second_row_translation),
+                        stringResource(R.string.second_row_romanization),
+                        stringResource(R.string.second_row_lyric),
+                    ),
                     selectedIndex = settings.secondRowContent.ordinal,
                     enabled = ready && settings.doubleLine,
                     onSelectedIndexChange = { app.setSecondRowContent(SecondRowContent.entries[it]) },
                 )
-                if (settings.doubleLine && settings.secondRowContent == SecondRowContent.TRANSLATION) {
+                if (showAnnotationOptions) {
                     HorizontalDivider(divider)
                     TactileSwitchPreference(
                         checked = settings.swapTranslation,
@@ -176,7 +183,7 @@ internal fun TuningPage(
                     HorizontalDivider(divider)
                     slider(CapsuleTuning.SECOND_ROW_OPACITY, R.string.tune_second_row_opacity, R.string.value_percent, ready && settings.doubleLine)
                 }
-                if (settings.doubleLine && settings.secondRowContent == SecondRowContent.TRANSLATION) {
+                if (showAnnotationOptions) {
                     HorizontalDivider(divider)
                     TuningDropdown(
                         title = stringResource(R.string.missing_translation_mode),

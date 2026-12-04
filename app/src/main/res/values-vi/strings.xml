@@ -35,6 +35,7 @@
     <string name="tune_second_row_opacity">Độ đục dòng thứ hai</string>
     <string name="second_row_content">Dòng thứ hai</string>
     <string name="second_row_translation">Bản dịch</string>
+    <string name="second_row_romanization">Phiên âm</string>
     <string name="swap_translation">Đổi vị trí lời gốc và bản dịch</string>
     <string name="second_row_lyric">Lời bài hát</string>
     <string name="missing_translation_mode">Khi không có bản dịch</string>
@@ -87,6 +88,11 @@
     <string name="now_playing_view_full">Xem lời ›</string>
     <string name="full_lyrics_empty">Chưa có dữ liệu lời bài hát</string>
     <string name="full_lyrics_close">Đóng</string>
+    <string name="full_lyrics_title">Lời bài hát</string>
+    <string name="full_lyrics_copy">Sao chép</string>
+    <string name="full_lyrics_copied">Đã sao chép lời bài hát</string>
+    <string name="full_lyrics_tap_to_seek">Chạm vào dòng bất kỳ để tua tới mốc đó</string>
+    <string name="full_lyrics_line_count">%1$d dòng</string>
     <string name="section_lockscreen_aod">Màn hình khóa &amp; AOD</string>
     <string name="section_lyrics_source">Nguồn lời &amp; dịch thuật</string>
     <string name="section_lyrics_players">Trình phát</string>
@@ -201,6 +207,10 @@
     <string name="lockscreen_lyric_area_summary">Mở rộng đáy khung phát nhạc màn hình khóa để hiển thị lời bài hát trực tiếp</string>
     <string name="aod_unlock_whitelist">Mở khoá whitelist AOD</string>
     <string name="aod_unlock_whitelist_summary">Cho phép mọi trình phát nhạc hiển thị trên AOD (bỏ giới hạn chỉ Spotify)</string>
+    <string name="custom_overlay_tuning">Tùy chỉnh riêng AOD &amp; Màn hình khóa</string>
+    <string name="custom_overlay_tuning_summary">Khi tắt, AOD và Màn hình khóa tự động đồng bộ theo phần Chỉnh của Fluid Cloud</string>
+    <string name="section_aod_custom">Tùy chỉnh riêng AOD</string>
+    <string name="section_lockscreen_custom">Tùy chỉnh riêng Màn hình khóa</string>
     <string name="prevent_capsule_collapse">Chặn tự thu nhỏ viên nang</string>
     <string name="prevent_capsule_collapse_summary">Mở Cài đặt ColorOS: Thông báo và cài đặt nhanh &gt; Cảnh báo trực tiếp &gt; tắt Cảnh báo trực tiếp thu nhỏ</string>
     <string name="open_live_alerts_fallback">Vào Cài đặt &gt; Thông báo và cài đặt nhanh &gt; Cảnh báo trực tiếp &gt; Cảnh báo trực tiếp thu nhỏ</string>
@@ -211,6 +221,11 @@
     <string name="app_whitelist_none_selected">Chưa chọn ứng dụng nào (tạm không áp dụng)</string>
     <string name="app_whitelist_search">Tìm tên ứng dụng hoặc tên gói…</string>
     <string name="app_whitelist_save">Lưu</string>
+    <string name="app_whitelist_filter_all">Tất cả</string>
+    <string name="app_whitelist_filter_music">Nhạc</string>
+    <string name="app_whitelist_filter_selected">Đã chọn (%1$d)</string>
+    <string name="app_whitelist_clear">Bỏ chọn</string>
+    <string name="app_whitelist_empty">Không tìm thấy ứng dụng phù hợp</string>
     <string name="auto_clear_lyric_cache">Tự động xoá bộ nhớ đệm lời bài hát</string>
     <string name="auto_clear_lyric_cache_summary">Tự dọn bộ nhớ đệm cũ hơn 7 ngày hoặc vượt quá 20 MB</string>
     <string name="clear_lyric_cache">Xoá bộ nhớ đệm lời bài hát</string>

@@ -182,8 +182,16 @@ internal class CapsuleRuntime(
             settings.interpolateWordLyrics != previous.interpolateWordLyrics
         val translationChanged = settings.translateTargetLang != previous.translateTargetLang ||
             settings.autoTranslateVi != previous.autoTranslateVi
+        val secondRowChanged = settings.secondRowContent != previous.secondRowContent ||
+            settings.doubleLine != previous.doubleLine ||
+            settings.needsRomanization != previous.needsRomanization ||
+            settings.customOverlayTuning != previous.customOverlayTuning ||
+            settings.aodSecondRowContent != previous.aodSecondRowContent ||
+            settings.lockscreenSecondRowContent != previous.lockscreenSecondRowContent
         if (sourceChanged || translationChanged) {
             session?.reloadOnlineLyricsAndTranslation(sourceChanged, translationChanged)
+        } else if (secondRowChanged) {
+            session?.ensureOnlineRomanization()
         }
         postRefresh()
         hostView?.invalidate()
@@ -246,48 +254,75 @@ internal class CapsuleRuntime(
         renderAodOnly()
     }
 
+    private fun resolveOverlayFrame(
+        timeline: Timeline,
+        watch: Session,
+        position: Long,
+        baseFrame: LyricFrame?,
+        baseNext: Long?,
+        targetSettings: CapsuleSettings,
+    ): Pair<LyricFrame?, Long?> {
+        if (targetSettings === settings) return baseFrame to baseNext
+        val pres = LyricPresentation(timeline, targetSettings)
+        val idx = if (watch.hasPlaybackPosition) pres.indexAt(position) else -1
+        val trackRows = { watch.trackInfo()?.rows }
+        val ovFrame = if (watch.hasPlaybackPosition) {
+            pres.introAt(position, trackRows) ?: pres.frameAt(idx, watch.duration, trackRows)
+        } else null
+        val ovNext = pres.nextBoundary(idx)
+        return ovFrame to ovNext
+    }
+
     private fun updateAodOverlay(
         watch: Session?,
-        lines: List<shop.terramoor.github.io.lyrics.LyricLine>?,
-        index: Int,
-        mainText: String?,
-        translationText: String?,
-        countdown: shop.terramoor.github.io.lyrics.LyricCountdown? = null,
+        aodFrame: LyricFrame?,
+        lsFrame: LyricFrame?,
+        aodMotion: shop.terramoor.github.io.settings.LineMotion = settings.motion,
+        lsMotion: shop.terramoor.github.io.settings.LineMotion = settings.motion,
+        aodAlignment: shop.terramoor.github.io.settings.LyricAlignment = settings.lyricAlignment,
+        lsAlignment: shop.terramoor.github.io.settings.LyricAlignment = settings.lyricAlignment,
         positionMs: Long = 0L,
         nextLineDelayMs: Long? = null,
     ) {
         val playing = watch != null && !watch.isPaused
         val enabled = isLockscreenBridgeEnabled() && watch != null &&
             !(watch.isPaused && settings.pauseBehavior == PauseBehavior.RESTORE_NATIVE)
-        val nextLine = if (countdown == null && lines != null && index >= 0) {
-            ((index + 1) until lines.size)
-                .asSequence()
-                .mapNotNull { lines[it].text.trim().takeIf(String::isNotEmpty) }
-                .firstOrNull()
-        } else null
+        val aodCountdown = aodFrame?.countdown
+        val aodRows = if (aodCountdown == null && aodFrame != null && !aodFrame.isTrackInfo) aodFrame.rows else null
+        val aodMain = aodRows?.first?.trim()?.takeIf { it.isNotEmpty() }
+        val aodSecond = aodRows?.second?.trim()?.takeIf { it.isNotEmpty() && it != aodMain }
+        val aodSecondIsNext = aodRows?.nextLyricStartMs != null
+        val aodAnnotation = if (aodSecondIsNext) null else aodSecond
+        val aodNextLine = if (aodSecondIsNext) aodSecond else null
         aodOverlay.update(
             enabled = enabled,
             playing = playing,
             songTitle = watch?.aodSongTitle(),
             songArtist = watch?.aodSongArtist(),
             artwork = watch?.aodArtwork(),
-            main = mainText,
-            translation = translationText,
-            next = nextLine,
-            countdown = countdown,
+            main = aodMain,
+            translation = aodAnnotation,
+            next = aodNextLine,
+            countdown = aodCountdown,
             positionMs = positionMs,
             nextLineDelayMs = nextLineDelayMs,
+            motion = aodMotion,
+            alignment = aodAlignment,
         )
         val lsEnabled = settings.enabled && settings.lockscreenLyricArea && watch != null && !watch.isStopped
-        val lsMain = if (countdown != null) null else mainText?.trim()?.takeIf { it.isNotEmpty() }
-        val lsSub = if (countdown != null) null else (translationText?.trim()?.takeIf { it.isNotEmpty() } ?: nextLine)
+        val lsCountdown = lsFrame?.countdown
+        val lsRows = if (lsCountdown == null && lsFrame != null && !lsFrame.isTrackInfo) lsFrame.rows else null
+        val lsMain = lsRows?.first?.trim()?.takeIf { it.isNotEmpty() }
+        val lsSub = lsRows?.second?.trim()?.takeIf { it.isNotEmpty() && it != lsMain }
         lockscreenOverlay.update(
             enabled = lsEnabled,
             playing = playing,
             main = lsMain,
             sub = lsSub,
-            countdown = countdown,
+            countdown = lsCountdown,
             positionMs = positionMs,
+            motion = lsMotion,
+            alignment = lsAlignment,
         )
     }
 
@@ -336,8 +371,13 @@ internal class CapsuleRuntime(
             val obj = org.json.JSONObject()
                 .put("t", line.startMs)
                 .put("l", text)
-            val tr = line.translation?.trim()?.takeIf { it.isNotEmpty() }
-            if (tr != null) obj.put("tr", tr)
+            val secondary = if (settings.secondRowContent == shop.terramoor.github.io.settings.SecondRowContent.ROMANIZATION) {
+                line.romanization?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: line.translation?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                line.translation?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            if (secondary != null) obj.put("tr", secondary)
             arr.put(obj)
         }
         return arr.toString()
@@ -1224,20 +1264,36 @@ internal class CapsuleRuntime(
         val frame = if (watch.hasPlaybackPosition) {
             presentation.introAt(position, trackRows) ?: presentation.frameAt(index, watch.duration, trackRows)
         } else null
-        val current = presentation.lines.getOrNull(index)
-        val first = current?.text?.trim()?.takeIf { it.isNotEmpty() }
-        val second = current?.translation?.trim()?.takeIf { it.isNotEmpty() }
-        val countdown = frame?.countdown
-
         val nextStart = presentation.nextBoundary(index)
-        val wakeupTarget = when {
-            countdown != null -> countdown.endMs
-            nextStart != null -> nextStart
-            else -> null
-        }
+        val aodSettings = settings.forAod()
+        val lsSettings = settings.forLockscreen()
+        val (aodFrame, aodNext) = resolveOverlayFrame(timeline, watch, position, frame, nextStart, aodSettings)
+        val (lsFrame, lsNext) = resolveOverlayFrame(timeline, watch, position, frame, nextStart, lsSettings)
+
+        val aodCountdown = aodFrame?.countdown
+        val displayRows = if (aodCountdown == null && aodFrame != null && !aodFrame.isTrackInfo) aodFrame.rows else null
+        val first = displayRows?.first?.trim()?.takeIf { it.isNotEmpty() }
+        val second = displayRows?.second?.trim()?.takeIf { it.isNotEmpty() && it != first }
+
+        val wakeupTarget = listOfNotNull(
+            aodCountdown?.endMs,
+            lsFrame?.countdown?.endMs,
+            aodNext,
+            lsNext,
+        ).filter { it > position }.minOrNull()
         val nextDelay = if (clock.moving && wakeupTarget != null) clock.delayTo(position, wakeupTarget) else null
 
-        updateAodOverlay(watch, presentation.lines, index, first, second, countdown, position, nextDelay)
+        updateAodOverlay(
+            watch = watch,
+            aodFrame = aodFrame,
+            lsFrame = lsFrame,
+            aodMotion = aodSettings.motion,
+            lsMotion = lsSettings.motion,
+            aodAlignment = aodSettings.lyricAlignment,
+            lsAlignment = lsSettings.lyricAlignment,
+            positionMs = position,
+            nextLineDelayMs = nextDelay,
+        )
 
         val titleTv = aodTitleView.get()?.takeIf { it.isAttachedToWindow }
         if (titleTv != null && first != null && titleTv.text?.toString() != first) {
@@ -1327,7 +1383,7 @@ internal class CapsuleRuntime(
             aodOverlay.restoreNative()
             lockscreenOverlay.clear()
             val trackInfo = if (settings.noLyricsMode == NoLyricsMode.TRACK) watch.trackInfo() else null
-            renderFrame(binding, trackInfo, "NO_TIMELINE", background, ink)
+            renderFrame(binding, trackInfo, "NO_TIMELINE", background, ink, coverArt = artwork)
             trace("render", "NO_TIMELINE, trackInfo=${trackInfo != null}, artwork=${background != null}, shown=${binding.target.capsule.isShown}, size=${binding.target.capsule.width}x${binding.target.capsule.height}")
             setStatus(if (trackInfo != null) "Showing track info without usable lyric timing"
                 else "Waiting for timed lyrics from the active session")
@@ -1358,27 +1414,35 @@ internal class CapsuleRuntime(
                 frame.countdown != null -> "INTERLUDE_DOTS"
                 else -> "SYNCED"
             }
-            renderFrame(binding, frame, phase, background, ink, clock)
+            renderFrame(binding, frame, phase, background, ink, clock, coverArt = artwork)
             setStatus(if (frame.countdown != null) "Rendering lyric countdown" else "Rendering lyrics in native media capsule")
         } else {
             val introInfo = if (index < 0 && settings.noLyricsMode == NoLyricsMode.TRACK) watch.trackInfo() else null
-            renderFrame(binding, introInfo, "INTRO_OR_GAP", background, ink)
+            renderFrame(binding, introInfo, "INTRO_OR_GAP", background, ink, coverArt = artwork)
             setStatus("Waiting for next lyric boundary")
         }
-        val aodCountdown = frame?.countdown
-        val aodWakeTarget = when {
-            aodCountdown != null -> aodCountdown.endMs
-            next != null -> next
-            else -> null
-        }
+        val aodSettings = settings.forAod()
+        val lsSettings = settings.forLockscreen()
+        val baseTimeline = watch.timeline
+        val (aodFrame, aodNext) = if (baseTimeline != null) {
+            resolveOverlayFrame(baseTimeline, watch, position, frame, next, aodSettings)
+        } else (frame to next)
+        val (lsFrame, lsNext) = if (baseTimeline != null) {
+            resolveOverlayFrame(baseTimeline, watch, position, frame, next, lsSettings)
+        } else (frame to next)
+        val aodWakeTarget = listOfNotNull(
+            aodFrame?.countdown?.endMs,
+            aodNext,
+        ).filter { it > position }.minOrNull()
         val aodNextDelay = if (clock.moving && aodWakeTarget != null) clock.delayTo(position, aodWakeTarget) else null
         updateAodOverlay(
             watch = watch,
-            lines = presentation.lines,
-            index = index,
-            mainText = line?.text,
-            translationText = line?.translation,
-            countdown = aodCountdown,
+            aodFrame = aodFrame,
+            lsFrame = lsFrame,
+            aodMotion = aodSettings.motion,
+            lsMotion = lsSettings.motion,
+            aodAlignment = aodSettings.lyricAlignment,
+            lsAlignment = lsSettings.lyricAlignment,
             positionMs = position,
             nextLineDelayMs = aodNextDelay,
         )
@@ -1389,8 +1453,13 @@ internal class CapsuleRuntime(
         } else {
             aodOverlay.cancelDozeWakeup()
         }
-        val planned = if ((shown || aodActive || lockscreenOverlay.isVisibleOnScreen) && next != null) {
-            LyricBoundaryTick.plan(clock, next, now, uptime)
+        val effectiveNext = listOfNotNull(
+            next,
+            if (aodActive) aodWakeTarget else null,
+            if (lockscreenOverlay.isVisibleOnScreen) lsFrame?.countdown?.endMs ?: lsNext else null,
+        ).filter { it > position }.minOrNull() ?: next
+        val planned = if ((shown || aodActive || lockscreenOverlay.isVisibleOnScreen) && effectiveNext != null) {
+            LyricBoundaryTick.plan(clock, effectiveNext, now, uptime)
         } else null
         setLyricTick(planned)
         trace("scheduler", when {
@@ -1413,9 +1482,9 @@ internal class CapsuleRuntime(
 
     private fun renderFrame(
         binding: CapsuleLabels, frame: LyricFrame?, phase: String, background: Bitmap?, ink: LyricInk,
-        clock: PlaybackClock? = null,
+        clock: PlaybackClock? = null, coverArt: Bitmap? = null,
     ) {
-        binding.render(frame, settings, background, clock, ink, trackIdentity = session?.trackIdentity)
+        binding.render(frame, settings, background, clock, ink, trackIdentity = session?.trackIdentity, coverArt = coverArt)
         updateAodLyricViews(frame)
         if (!binding.shouldReserveCompactStatusBarSpace) updateInterludeStatusBarSpace(compact = false)
         updatePauseOwner(binding)
@@ -1585,6 +1654,7 @@ internal class CapsuleRuntime(
 
         private var onlineFetchSeq = -1L
         private var onlineTranslateSeq = -1L
+        private var onlineRomanizeSeq = -1L
         private var pendingOnlineFetch: Runnable? = null
 
         private fun cancelOnlineFetch() {
@@ -1662,6 +1732,7 @@ internal class CapsuleRuntime(
                 cancelOnlineFetch()
                 onlineFetchSeq = -1L
                 onlineTranslateSeq = -1L
+                onlineRomanizeSeq = -1L
                 raw = null
                 timeline = null
                 currentLyricSource = ""
@@ -1689,6 +1760,7 @@ internal class CapsuleRuntime(
                             timeline = nativeTimeline,
                         )
                         requestOnlineTranslation(nativeTimeline, trackSequence)
+                        requestOnlineRomanization(nativeTimeline, trackSequence)
                         render()
                         return
                     }
@@ -1717,6 +1789,7 @@ internal class CapsuleRuntime(
             }
             if (translationChanged) {
                 onlineTranslateSeq = -1L
+                onlineRomanizeSeq = -1L
                 val baseRaw = raw
                 if (!baseRaw.isNullOrBlank()) {
                     val reparsed = LyricPayload.inspect(baseRaw, currentTrack.title, false, currentTrack.artist).timeline
@@ -1725,9 +1798,25 @@ internal class CapsuleRuntime(
                         lastLoggedLine = null
                         render()
                         requestOnlineTranslation(reparsed, trackSequence)
+                        requestOnlineRomanization(reparsed, trackSequence)
                     }
                 }
             }
+        }
+
+        fun ensureOnlineRomanization() {
+            val currentTimeline = timeline ?: return
+            lastReportedLyricsHash = 0
+            reportNowPlayingNow(
+                title = track?.title.orEmpty(),
+                artist = track?.artist.orEmpty(),
+                source = currentLyricSource,
+                wordTimed = isTrueWordSync,
+                artwork = aodArtwork(),
+                timeline = currentTimeline,
+            )
+            requestOnlineRomanization(currentTimeline, trackSequence)
+            render()
         }
 
         private fun scheduleOnlineFallback(
@@ -1795,6 +1884,7 @@ internal class CapsuleRuntime(
                         )
                         render()
                         requestOnlineTranslation(fetchedTimeline, seq)
+                        requestOnlineRomanization(fetchedTimeline, seq)
                     }
                     // Stage 2: if a non-WBW source arrived first while WBW providers are still running,
                     // wait for the best WBW result and upgrade seamlessly in place.
@@ -1828,6 +1918,7 @@ internal class CapsuleRuntime(
                                     }
                                 lastLoggedLine = null
                                 onlineTranslateSeq = -1L
+                                onlineRomanizeSeq = -1L
                                 val wordLines = upgradedTimeline.lines.count { it.words.isNotEmpty() }
                                 val msg = "[lyrics] UPGRADED_WBW($upSource), lines=${upgradedTimeline.lines.size}, wordLines=$wordLines"
                                 logLyrics(msg)
@@ -1842,6 +1933,7 @@ internal class CapsuleRuntime(
                                 )
                                 render()
                                 requestOnlineTranslation(upgradedTimeline, seq)
+                                requestOnlineRomanization(upgradedTimeline, seq)
                             }
                         }
                     }
@@ -1894,6 +1986,52 @@ internal class CapsuleRuntime(
                     lastLoggedLine = null
                     val count = enriched.lines.count { !it.translation.isNullOrBlank() }
                     val msg = "[lyrics] TRANSLATED(vi), lines=$count/${activeTimeline.lines.size}"
+                    logLyrics(msg)
+                    Log.i(TAG, msg)
+                    reportNowPlayingNow(
+                        title = track?.title.orEmpty(),
+                        artist = track?.artist.orEmpty(),
+                        source = currentLyricSource,
+                        wordTimed = isTrueWordSync,
+                        artwork = aodArtwork(),
+                        timeline = enriched,
+                    )
+                    render()
+                }
+            }
+        }
+
+        private fun requestOnlineRomanization(current: Timeline, seq: Long) {
+            if (!settings.needsRomanization) return
+            if (onlineRomanizeSeq == seq) return
+            if (current.lines.isEmpty() || current.lines.any { !it.romanization.isNullOrBlank() }) return
+            val ctx = hostView?.context?.applicationContext ?: resolveAppContext() ?: return
+            onlineRomanizeSeq = seq
+            val lineTexts = ArrayList<String>(current.lines.size).apply {
+                current.lines.forEach { add(it.text) }
+            }
+            val uri = android.net.Uri.parse("content://$modulePackage${LyricBridgeProvider.AUTHORITY_SUFFIX}")
+            val args = android.os.Bundle().apply {
+                putStringArrayList(LyricBridgeProvider.EXTRA_LINES, lineTexts)
+            }
+            onlineExecutor.execute {
+                val reply = try {
+                    ctx.contentResolver.call(uri, LyricBridgeProvider.METHOD_ROMANIZE_LINES, null, args)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Online romanization IPC failed: ${e.message}")
+                    null
+                }
+                val romanized = reply?.getStringArrayList(LyricBridgeProvider.EXTRA_ROMANIZATIONS) ?: return@execute
+                if (romanized.isEmpty()) return@execute
+                main.post {
+                    if (session !== this || trackSequence != seq) return@post
+                    val activeTimeline = timeline ?: return@post
+                    if (activeTimeline.lines.size != romanized.size) return@post
+                    val enriched = activeTimeline.withRomanizations(romanized)
+                    timeline = enriched
+                    lastLoggedLine = null
+                    val count = enriched.lines.count { !it.romanization.isNullOrBlank() }
+                    val msg = "[lyrics] ROMANIZED, lines=$count/${activeTimeline.lines.size}"
                     logLyrics(msg)
                     Log.i(TAG, msg)
                     reportNowPlayingNow(
@@ -2100,6 +2238,7 @@ internal class CapsuleRuntime(
             } else {
                 cancelOnlineFetch()
                 requestOnlineTranslation(currentTimeline, trackSequence)
+                requestOnlineRomanization(currentTimeline, trackSequence)
             }
             return changed
         }

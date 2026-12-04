@@ -61,6 +61,13 @@ class LyricBridgeProvider : ContentProvider() {
                     putStringArrayList(EXTRA_TRANSLATIONS, ArrayList(translated))
                 }
             }
+            METHOD_ROMANIZE_LINES -> {
+                val lines = input.getStringArrayList(EXTRA_LINES) ?: return Bundle()
+                val romanized = OnlineLyricFetcher.romanizeLines(ctx, lines) ?: return Bundle()
+                Bundle().apply {
+                    putStringArrayList(EXTRA_ROMANIZATIONS, ArrayList(romanized))
+                }
+            }
             METHOD_REPORT_HOOK_STATUS -> {
                 val prefs = ctx.getSharedPreferences(HOOK_STATUS_PREFS, android.content.Context.MODE_PRIVATE)
                 prefs.edit()
@@ -142,6 +149,7 @@ class LyricBridgeProvider : ContentProvider() {
         const val METHOD_FETCH_LYRICS = "fetch_lyrics"
         const val METHOD_AWAIT_WBW_UPGRADE = "await_wbw_upgrade"
         const val METHOD_TRANSLATE_LINES = "translate_lines"
+        const val METHOD_ROMANIZE_LINES = "romanize_lines"
         const val METHOD_REPORT_HOOK_STATUS = "report_hook_status"
         const val METHOD_REPORT_NOW_PLAYING = "report_now_playing"
         const val EXTRA_TITLE = "title"
@@ -161,6 +169,7 @@ class LyricBridgeProvider : ContentProvider() {
         const val EXTRA_LINES = "lines"
         const val EXTRA_TARGET_LANG = "target_lang"
         const val EXTRA_TRANSLATIONS = "translations"
+        const val EXTRA_ROMANIZATIONS = "romanizations"
         const val HOOK_STATUS_PREFS = "hook_status"
         const val NOW_PLAYING_PREFS = "now_playing"
         const val LYRIC_OFFSETS_PREFS = "lyric_offsets"

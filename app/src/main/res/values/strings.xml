@@ -37,6 +37,7 @@
     <string name="tune_second_row_opacity">Second-line opacity</string>
     <string name="second_row_content">Second line shows</string>
     <string name="second_row_translation">Translation</string>
+    <string name="second_row_romanization">Romanization</string>
     <string name="swap_translation">Swap original and translation</string>
     <string name="second_row_lyric">Lyrics</string>
     <string name="missing_translation_mode">Without a translation</string>
@@ -91,6 +92,11 @@
     <string name="now_playing_view_full">Lyrics ›</string>
     <string name="full_lyrics_empty">No lyrics available yet</string>
     <string name="full_lyrics_close">Close</string>
+    <string name="full_lyrics_title">Full lyrics</string>
+    <string name="full_lyrics_copy">Copy</string>
+    <string name="full_lyrics_copied">Copied lyrics to clipboard</string>
+    <string name="full_lyrics_tap_to_seek">Tap any line to seek</string>
+    <string name="full_lyrics_line_count">%1$d lines</string>
     <string name="interpolate_word_lyrics">Interpolate word timing</string>
     <string name="interpolate_word_lyrics_summary">Estimate word cadence from syllables and vocal energy when the source has line-only lyrics (uses extra CPU)</string>
     <string name="section_lockscreen_aod">Lock screen &amp; AOD</string>
@@ -197,6 +203,7 @@
     <string name="source_auto">Auto (Word-sync first)</string>
     <string name="source_apple_music" translatable="false">Apple Music</string>
     <string name="source_better_lyrics" translatable="false">Better Lyrics</string>
+    <string name="source_youtube_music" translatable="false">YouTube Music</string>
     <string name="source_lrclib" translatable="false">LRCLIB</string>
     <string name="source_kugou" translatable="false">Kugou</string>
     <string name="source_qq_music" translatable="false">QQ Music</string>
@@ -214,6 +221,11 @@
     <string name="app_whitelist_none_selected">No apps selected (lyrics paused for all apps)</string>
     <string name="app_whitelist_search">Search apps or package name…</string>
     <string name="app_whitelist_save">Save</string>
+    <string name="app_whitelist_filter_all">All</string>
+    <string name="app_whitelist_filter_music">Music</string>
+    <string name="app_whitelist_filter_selected">Selected (%1$d)</string>
+    <string name="app_whitelist_clear">Clear</string>
+    <string name="app_whitelist_empty">No matching apps</string>
     <string name="hook_status_lockscreen">Lock screen lyrics</string>
     <string name="hook_status_aod">Always-On Display (AOD)</string>
     <string name="hook_active">Hooked</string>
@@ -224,6 +236,10 @@
     <string name="lockscreen_lyric_area_summary">Expand the lock screen media card with a dedicated live lyrics strip</string>
     <string name="aod_unlock_whitelist">Unlock AOD player whitelist</string>
     <string name="aod_unlock_whitelist_summary">Allow all music players on AOD (removes Spotify-only limit)</string>
+    <string name="custom_overlay_tuning">Customize AOD &amp; Lockscreen separately</string>
+    <string name="custom_overlay_tuning_summary">When off, AOD and Lockscreen sync with Fluid Cloud tuning</string>
+    <string name="section_aod_custom">Always-On Display (AOD)</string>
+    <string name="section_lockscreen_custom">Lockscreen</string>
     <string name="prevent_capsule_collapse">Prevent capsule auto-shrink</string>
     <string name="prevent_capsule_collapse_summary">Open ColorOS Settings: Notifications &amp; Quick Settings &gt; Live Alerts &gt; Minimize Live Alerts</string>
     <string name="open_live_alerts_fallback">Open Settings &gt; Notifications &amp; Quick Settings &gt; Live Alerts &gt; Minimize Live Alerts</string>

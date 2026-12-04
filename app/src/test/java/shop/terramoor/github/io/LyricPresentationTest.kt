@@ -124,4 +124,20 @@ class LyricPresentationTest {
         assertEquals(3000L, presentation.frameAt(0, 10000)?.endMs)
         assertEquals(3000L, presentation.frameAt(1, 10000)?.displayStartMs)
     }
+
+    @Test fun romanizationModeShowsRomanizationSupportsSwapAndFallback() {
+        val romaTimeline = Timeline.fromLines(listOf(
+            LyricLine(1000, "夜風", translation = "Night breeze", endMs = 2000, romanization = "Yokaze"),
+            LyricLine(3000, "English line", translation = "Dòng tiếng Anh", endMs = 4000, romanization = null),
+            LyricLine(5000, "月", translation = "Moon", endMs = 6000, romanization = "Tsuki"),
+        ))
+        val settings = CapsuleSettings(secondRowContent = SecondRowContent.ROMANIZATION)
+        val presentation = LyricPresentation(romaTimeline, settings)
+        assertEquals(LyricRows("夜風", "Yokaze"), presentation.frameAt(0, 10000)?.rows)
+        assertEquals(LyricRows("English line", missingTranslationSingleLine = true), presentation.frameAt(1, 10000)?.rows)
+        val swapped = LyricPresentation(romaTimeline, settings.copy(swapTranslation = true))
+        assertEquals(LyricRows("Yokaze", "夜風"), swapped.frameAt(0, 10000)?.rows)
+        val fallbackDouble = LyricPresentation(romaTimeline, settings.copy(missingTranslationMode = MissingTranslationMode.DOUBLE_LYRICS))
+        assertEquals(LyricRows("English line", "月", nextLyricStartMs = 5000), fallbackDouble.frameAt(1, 10000)?.rows)
+    }
 }

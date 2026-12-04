@@ -22,6 +22,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import shop.terramoor.github.io.lyrics.LyricCountdown
+import shop.terramoor.github.io.settings.LineMotion
+import shop.terramoor.github.io.settings.LyricAlignment
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.PI
@@ -53,6 +55,7 @@ internal class LockscreenLyricOverlay {
     private var lastMain: String? = null
     private var lastSub: String? = null
     private var lastCountdown: LyricCountdown? = null
+    private var lastAlignment: LyricAlignment = LyricAlignment.CENTER
     private var extraHeightPx = 0
     private var attachPosted = false
     private var lastBgActualHeight = -1
@@ -156,6 +159,8 @@ internal class LockscreenLyricOverlay {
         sub: String? = null,
         countdown: LyricCountdown? = null,
         positionMs: Long = 0L,
+        motion: LineMotion = LineMotion.UP,
+        alignment: LyricAlignment = LyricAlignment.CENTER,
     ) {
         val cleanMain = if (countdown != null) null else main?.trim()?.takeIf { it.isNotEmpty() }
         val cleanSub = if (countdown != null) null else sub?.trim()?.takeIf { it.isNotEmpty() && it != cleanMain }
@@ -188,9 +193,11 @@ internal class LockscreenLyricOverlay {
         val wasCountdown = lastCountdown != null
         val mainChanged = lastMain != cleanMain
         val subChanged = lastSub != cleanSub
+        val alignmentChanged = lastAlignment != alignment
         lastMain = cleanMain
         lastSub = cleanSub
         lastCountdown = countdown
+        lastAlignment = alignment
 
         val pair = slots
         if (countdown != null) {
@@ -214,23 +221,27 @@ internal class LockscreenLyricOverlay {
                 dv.stopWave()
                 if (dv.visibility != View.GONE) dv.visibility = View.GONE
             }
-            if (pair != null && (mainChanged || subChanged || wasCountdown)) {
-                if (mainChanged && hadPrevious && !wasCountdown && !activeChanged) {
+            if (pair != null && (mainChanged || subChanged || wasCountdown || alignmentChanged)) {
+                if (mainChanged && hadPrevious && !wasCountdown && !activeChanged && motion != LineMotion.NONE) {
                     val outgoing = pair[activeSlotIdx]
                     val nextIdx = 1 - activeSlotIdx
                     val incoming = pair[nextIdx]
                     activeSlotIdx = nextIdx
 
                     bindSlot(incoming, cleanMain, cleanSub, host)
-                    val slidePx = SLIDE_DISTANCE_DP * incoming.column.resources.displayMetrics.density
+                    val slidePx = if (motion == LineMotion.UP) {
+                        SLIDE_DISTANCE_DP * incoming.column.resources.displayMetrics.density
+                    } else 0f
+                    val outScale = if (motion == LineMotion.UP) 0.97f else 1f
+                    val inScale = if (motion == LineMotion.UP) 0.98f else 1f
 
                     outgoing.column.animate().cancel()
                     outgoing.column.visibility = View.VISIBLE
                     outgoing.column.animate()
                         .translationY(-slidePx)
                         .alpha(0f)
-                        .scaleX(0.97f)
-                        .scaleY(0.97f)
+                        .scaleX(outScale)
+                        .scaleY(outScale)
                         .setDuration(SCROLL_UP_DURATION_MS)
                         .setInterpolator(SCROLL_UP_INTERPOLATOR)
                         .withEndAction {
@@ -245,8 +256,8 @@ internal class LockscreenLyricOverlay {
                     incoming.column.visibility = View.VISIBLE
                     incoming.column.alpha = 0f
                     incoming.column.translationY = slidePx
-                    incoming.column.scaleX = 0.98f
-                    incoming.column.scaleY = 0.98f
+                    incoming.column.scaleX = inScale
+                    incoming.column.scaleY = inScale
                     incoming.column.animate()
                         .translationY(0f)
                         .alpha(1f)
@@ -261,14 +272,17 @@ internal class LockscreenLyricOverlay {
                     inactiveSlot.column.animate().cancel()
                     inactiveSlot.column.visibility = View.INVISIBLE
                     bindSlot(activeSlot, cleanMain, cleanSub, host)
-                    if (wasCountdown && !activeChanged) {
-                        val slidePx = SLIDE_DISTANCE_DP * activeSlot.column.resources.displayMetrics.density
+                    if (wasCountdown && !activeChanged && motion != LineMotion.NONE) {
+                        val slidePx = if (motion == LineMotion.UP) {
+                            SLIDE_DISTANCE_DP * activeSlot.column.resources.displayMetrics.density
+                        } else 0f
+                        val inScale = if (motion == LineMotion.UP) 0.98f else 1f
                         activeSlot.column.animate().cancel()
                         activeSlot.column.visibility = View.VISIBLE
                         activeSlot.column.alpha = 0f
                         activeSlot.column.translationY = slidePx
-                        activeSlot.column.scaleX = 0.98f
-                        activeSlot.column.scaleY = 0.98f
+                        activeSlot.column.scaleX = inScale
+                        activeSlot.column.scaleY = inScale
                         activeSlot.column.animate()
                             .translationY(0f)
                             .alpha(1f)
@@ -313,6 +327,13 @@ internal class LockscreenLyricOverlay {
 
     private fun centerSlot(slot: LyricSlot, main: String?, sub: String?, host: ViewGroup?) {
         val col = slot.column
+        val gravity = Gravity.START
+        if (slot.mainTv.gravity != gravity) slot.mainTv.gravity = gravity
+        if (slot.subTv.gravity != gravity) slot.subTv.gravity = gravity
+        if (lastAlignment == LyricAlignment.LEFT) {
+            if (col.translationX != 0f) col.translationX = 0f
+            return
+        }
         val availW = (col.width - col.paddingLeft - col.paddingRight).takeIf { it > 0 }
             ?: host?.let { it.width - (32f * it.resources.displayMetrics.density).roundToInt() }
             ?: return

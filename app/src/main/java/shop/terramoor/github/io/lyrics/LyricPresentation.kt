@@ -10,11 +10,19 @@ internal class LyricPresentation(source: Timeline, private val settings: Capsule
     private val timeline = if (settings.introDots) source.withoutIntroCredits.withInstrumentalGaps else source
     val lines: List<LyricLine> get() = timeline.lines
 
-    private fun translation(index: Int): String? = timeline.lines[index].translation?.takeIf(String::isNotBlank)
+    private val usesAnnotationRow: Boolean
+        get() = settings.secondRowContent == SecondRowContent.TRANSLATION ||
+            settings.secondRowContent == SecondRowContent.ROMANIZATION
+
+    private fun annotation(index: Int): String? = when (settings.secondRowContent) {
+        SecondRowContent.TRANSLATION -> timeline.lines[index].translation?.takeIf(String::isNotBlank)
+        SecondRowContent.ROMANIZATION -> timeline.lines[index].romanization?.takeIf(String::isNotBlank)
+        SecondRowContent.LYRIC -> null
+    }
 
     private fun fallsBackToSingleLine(index: Int): Boolean = settings.doubleLine &&
-        settings.secondRowContent == SecondRowContent.TRANSLATION &&
-        settings.missingTranslationMode == MissingTranslationMode.SINGLE_LINE && translation(index) == null
+        usesAnnotationRow &&
+        settings.missingTranslationMode == MissingTranslationMode.SINGLE_LINE && annotation(index) == null
 
     private fun nextLyric(index: Int): LyricLine? {
         for (i in index + 1 until lines.size) {
@@ -27,7 +35,7 @@ internal class LyricPresentation(source: Timeline, private val settings: Capsule
 
     fun switchMode(index: Int): LyricSwitchMode {
         if (!settings.doubleLine || fallsBackToSingleLine(index)) return LyricSwitchMode.AFTER_END
-        val hasSecondRow = (settings.secondRowContent == SecondRowContent.TRANSLATION && translation(index) != null) ||
+        val hasSecondRow = (usesAnnotationRow && annotation(index) != null) ||
             nextLyric(index) != null
         return if (hasSecondRow) LyricSwitchMode.AT_NEXT_START else LyricSwitchMode.AFTER_END
     }
@@ -51,8 +59,8 @@ internal class LyricPresentation(source: Timeline, private val settings: Capsule
         val line = timeline.lines.getOrNull(index)?.takeIf { it.text.isNotBlank() } ?: return null
         val words = line.words.takeIf { settings.wordLyrics }.orEmpty()
         if (!settings.doubleLine) return LyricRows(line.text, firstWords = words)
-        if (settings.secondRowContent == SecondRowContent.TRANSLATION) {
-            translation(index)?.let {
+        if (usesAnnotationRow) {
+            annotation(index)?.let {
                 return if (settings.swapTranslation) LyricRows(it, line.text, secondWords = words)
                 else LyricRows(line.text, it, firstWords = words)
             }

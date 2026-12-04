@@ -37,10 +37,10 @@ internal enum class LineMotion {
 }
 internal enum class NoLyricsMode { EMPTY, TRACK }
 internal enum class PauseBehavior { KEEP_CURRENT, RESTORE_NATIVE }
-internal enum class SecondRowContent { TRANSLATION, LYRIC }
+internal enum class SecondRowContent { TRANSLATION, ROMANIZATION, LYRIC }
 internal enum class LyricSwitchMode { AFTER_END, AT_NEXT_START }
 internal enum class MissingTranslationMode { SINGLE_LINE, DOUBLE_LYRICS }
-internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, LRCLIB, KUGOU, QQ_MUSIC, LYRICS_OVH, EXTERNAL_ONLY }
+internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, YOUTUBE_MUSIC, LRCLIB, KUGOU, QQ_MUSIC, LYRICS_OVH, EXTERNAL_ONLY }
 internal enum class TranslateTargetLang(val code: String, val label: String) {
     SYSTEM("system", "System"),
     VI("vi", "Tiếng Việt"),
@@ -105,6 +105,17 @@ internal data class CapsuleSettings(
     val lockscreenBridge: Boolean = true,
     val lockscreenLyricArea: Boolean = true,
     val aodUnlockWhitelist: Boolean = true,
+    val customOverlayTuning: Boolean = false,
+    val aodDoubleLine: Boolean = true,
+    val aodSecondRowContent: SecondRowContent = SecondRowContent.TRANSLATION,
+    val aodIntroDots: Boolean = true,
+    val aodMotion: LineMotion = LineMotion.UP,
+    val aodLyricAlignment: LyricAlignment = LyricAlignment.CENTER,
+    val lockscreenDoubleLine: Boolean = true,
+    val lockscreenSecondRowContent: SecondRowContent = SecondRowContent.TRANSLATION,
+    val lockscreenIntroDots: Boolean = true,
+    val lockscreenMotion: LineMotion = LineMotion.UP,
+    val lockscreenLyricAlignment: LyricAlignment = LyricAlignment.CENTER,
     val autoClearCache: Boolean = false,
     val appWhitelistEnabled: Boolean = false,
     val appWhitelistPackages: Set<String> = emptySet(),
@@ -113,6 +124,27 @@ internal data class CapsuleSettings(
 
     fun allowsApp(packageName: String?): Boolean =
         !appWhitelistEnabled || (packageName != null && packageName in appWhitelistPackages)
+
+    fun forAod(): CapsuleSettings = if (!customOverlayTuning) this else copy(
+        doubleLine = aodDoubleLine,
+        secondRowContent = aodSecondRowContent,
+        introDots = aodIntroDots,
+        motion = aodMotion,
+        lyricAlignment = aodLyricAlignment,
+    )
+
+    fun forLockscreen(): CapsuleSettings = if (!customOverlayTuning) this else copy(
+        doubleLine = lockscreenDoubleLine,
+        secondRowContent = lockscreenSecondRowContent,
+        introDots = lockscreenIntroDots,
+        motion = lockscreenMotion,
+        lyricAlignment = lockscreenLyricAlignment,
+    )
+
+    val needsRomanization: Boolean
+        get() = (doubleLine && secondRowContent == SecondRowContent.ROMANIZATION) ||
+            (customOverlayTuning && lockscreenBridge && aodDoubleLine && aodSecondRowContent == SecondRowContent.ROMANIZATION) ||
+            (customOverlayTuning && lockscreenLyricArea && lockscreenDoubleLine && lockscreenSecondRowContent == SecondRowContent.ROMANIZATION)
 
     fun withTuning(values: Map<CapsuleTuning, Int>): CapsuleSettings = copy(tuning = tuning + values)
 
@@ -168,6 +200,17 @@ internal data class CapsuleSettings(
         const val LOCKSCREEN_BRIDGE = "lockscreen_bridge"
         const val LOCKSCREEN_LYRIC_AREA = "lockscreen_lyric_area"
         const val AOD_UNLOCK_WHITELIST = "aod_unlock_whitelist"
+        const val CUSTOM_OVERLAY_TUNING = "custom_overlay_tuning"
+        const val AOD_DOUBLE_LINE = "aod_double_line"
+        const val AOD_SECOND_ROW_CONTENT = "aod_second_row_content"
+        const val AOD_INTRO_DOTS = "aod_intro_dots"
+        const val AOD_MOTION = "aod_motion"
+        const val AOD_LYRIC_ALIGNMENT = "aod_lyric_alignment"
+        const val LOCKSCREEN_DOUBLE_LINE = "lockscreen_double_line"
+        const val LOCKSCREEN_SECOND_ROW_CONTENT = "lockscreen_second_row_content"
+        const val LOCKSCREEN_INTRO_DOTS = "lockscreen_intro_dots"
+        const val LOCKSCREEN_MOTION = "lockscreen_motion"
+        const val LOCKSCREEN_LYRIC_ALIGNMENT = "lockscreen_lyric_alignment"
         const val AUTO_CLEAR_CACHE = "auto_clear_cache"
         const val APP_WHITELIST_ENABLED = "app_whitelist_enabled"
         const val APP_WHITELIST_PACKAGES = "app_whitelist_packages"
@@ -212,6 +255,17 @@ internal data class CapsuleSettings(
                 lockscreenBridge = prefs.getBoolean(LOCKSCREEN_BRIDGE, defaults.lockscreenBridge),
                 lockscreenLyricArea = prefs.getBoolean(LOCKSCREEN_LYRIC_AREA, defaults.lockscreenLyricArea),
                 aodUnlockWhitelist = prefs.getBoolean(AOD_UNLOCK_WHITELIST, defaults.aodUnlockWhitelist),
+                customOverlayTuning = prefs.getBoolean(CUSTOM_OVERLAY_TUNING, defaults.customOverlayTuning),
+                aodDoubleLine = prefs.getBoolean(AOD_DOUBLE_LINE, defaults.aodDoubleLine),
+                aodSecondRowContent = prefs.enumValue(AOD_SECOND_ROW_CONTENT, defaults.aodSecondRowContent),
+                aodIntroDots = prefs.getBoolean(AOD_INTRO_DOTS, defaults.aodIntroDots),
+                aodMotion = LineMotion.fromStored(prefs.getString(AOD_MOTION, null)) ?: defaults.aodMotion,
+                aodLyricAlignment = prefs.enumValue(AOD_LYRIC_ALIGNMENT, defaults.aodLyricAlignment),
+                lockscreenDoubleLine = prefs.getBoolean(LOCKSCREEN_DOUBLE_LINE, defaults.lockscreenDoubleLine),
+                lockscreenSecondRowContent = prefs.enumValue(LOCKSCREEN_SECOND_ROW_CONTENT, defaults.lockscreenSecondRowContent),
+                lockscreenIntroDots = prefs.getBoolean(LOCKSCREEN_INTRO_DOTS, defaults.lockscreenIntroDots),
+                lockscreenMotion = LineMotion.fromStored(prefs.getString(LOCKSCREEN_MOTION, null)) ?: defaults.lockscreenMotion,
+                lockscreenLyricAlignment = prefs.enumValue(LOCKSCREEN_LYRIC_ALIGNMENT, defaults.lockscreenLyricAlignment),
                 autoClearCache = prefs.getBoolean(AUTO_CLEAR_CACHE, defaults.autoClearCache),
                 appWhitelistEnabled = prefs.getBoolean(APP_WHITELIST_ENABLED, defaults.appWhitelistEnabled),
                 appWhitelistPackages = decodePackageSet(prefs.getString(APP_WHITELIST_PACKAGES, null)),

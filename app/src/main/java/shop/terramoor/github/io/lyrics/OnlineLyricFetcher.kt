@@ -63,7 +63,7 @@ internal object OnlineLyricFetcher {
         val cleanTitle = sanitizeTrackTitle(rawTitle)
         if (cleanTitle.isEmpty()) return null
         val rawArtist = artist?.trim().orEmpty()
-        val cacheKey = sha256("lyrics_v8|$sourceMode|$cleanTitle|$rawArtist|${durationMs / 1000}")
+        val cacheKey = sha256("lyrics_v9|$sourceMode|$cleanTitle|$rawArtist|${durationMs / 1000}")
         if (!forceRefresh) {
             readCache(context, cacheKey)?.let { cached ->
                 val obj = try { JSONObject(cached) } catch (_: Exception) { null }
@@ -86,6 +86,7 @@ internal object OnlineLyricFetcher {
             val providersByKey = mapOf<String, () -> FetchedPayload?>(
                 "APPLE_MUSIC" to { tryAppleMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "BETTER_LYRICS" to { tryBetterLyrics(rawTitle, cleanTitle, rawArtist, durationMs) },
+                "YOUTUBE_MUSIC" to { tryYouTubeMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "KUGOU" to { tryKugou(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "LRCLIB" to { tryLrclib(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "QQ_MUSIC" to { tryQqMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
@@ -265,12 +266,165 @@ internal object OnlineLyricFetcher {
     }
 
     /**
+     * Generates phonetic romanization (Pinyin, Romaji, Romaja, etc.) for lines containing
+     * non-Latin scripts. Uses Google Translate `dt=rm` first (context-aware Kanji/Hanzi reading),
+     * falling back to Android's built-in ICU Transliterator for offline / CN01 compatibility.
+     */
+    fun romanizeLines(context: Context, lines: List<String>): List<String>? {
+        if (lines.isEmpty()) return null
+        val targetIndices = lines.indices.filter { needsRomanization(lines[it]) }
+        if (targetIndices.isEmpty()) {
+            Log.i(TAG, "Skip romanization: lyrics are already Latin script")
+            return null
+        }
+
+        val cacheKey = sha256("rm_v1|" + lines.joinToString("\n"))
+        readCache(context, cacheKey)?.let { cached ->
+            try {
+                val arr = JSONArray(cached)
+                if (arr.length() == lines.size) {
+                    return List(arr.length()) { arr.optString(it, "") }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val result = MutableList(lines.size) { "" }
+        var cursor = 0
+        var anyRomanized = false
+        while (cursor < targetIndices.size) {
+            val batchIndices = ArrayList<Int>()
+            val batchLines = ArrayList<String>()
+            var charBudget = 0
+            while (cursor < targetIndices.size && batchIndices.size < 18) {
+                val idx = targetIndices[cursor]
+                val line = lines[idx].replace('\n', ' ').trim()
+                if (charBudget + line.length + 5 > 900 && batchIndices.isNotEmpty()) break
+                batchIndices.add(idx)
+                batchLines.add(line)
+                charBudget += line.length + 5
+                cursor++
+            }
+            val romanizedBatch = romanizeBatchGoogle(batchLines)
+                ?: batchLines.map { romanizeOfflineIcu(it) }
+            for (i in batchIndices.indices) {
+                val rm = romanizedBatch.getOrNull(i)?.trim().orEmpty()
+                val orig = lines[batchIndices[i]].trim()
+                if (rm.isNotEmpty() && !rm.equals(orig, ignoreCase = true)) {
+                    result[batchIndices[i]] = rm
+                    anyRomanized = true
+                }
+            }
+        }
+
+        if (!anyRomanized) return null
+        val jsonArr = JSONArray()
+        result.forEach { jsonArr.put(it) }
+        writeCache(context, cacheKey, jsonArr.toString())
+        return result
+    }
+
+    private fun needsRomanization(line: String): Boolean {
+        if (line.isBlank()) return false
+        for (ch in line) {
+            val block = Character.UnicodeBlock.of(ch) ?: continue
+            if (block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+                block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+                block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS ||
+                block == Character.UnicodeBlock.HIRAGANA ||
+                block == Character.UnicodeBlock.KATAKANA ||
+                block == Character.UnicodeBlock.KATAKANA_PHONETIC_EXTENSIONS ||
+                block == Character.UnicodeBlock.HANGUL_SYLLABLES ||
+                block == Character.UnicodeBlock.HANGUL_JAMO ||
+                block == Character.UnicodeBlock.HANGUL_COMPATIBILITY_JAMO ||
+                block == Character.UnicodeBlock.CYRILLIC ||
+                block == Character.UnicodeBlock.THAI ||
+                block == Character.UnicodeBlock.ARABIC ||
+                block == Character.UnicodeBlock.DEVANAGARI ||
+                block == Character.UnicodeBlock.GREEK ||
+                block == Character.UnicodeBlock.HEBREW
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun romanizeBatchGoogle(batchLines: List<String>): List<String>? {
+        if (batchLines.isEmpty()) return emptyList()
+        val rawNl = fetchGoogleRomanization(batchLines.joinToString("\n")) ?: return null
+        val nlSplit = rawNl.split('\n').map { it.trim() }
+        if (nlSplit.size == batchLines.size) return nlSplit
+
+        // Some scripts (notably Japanese) collapse '\n' into spaces in dt=rm; retry with neutral marker.
+        if (batchLines.size > 1) {
+            val rawMarked = fetchGoogleRomanization(batchLines.joinToString("\n§§§\n"))
+            if (rawMarked != null) {
+                val markedSplit = rawMarked.split(Regex("""\s*§{2,}\s*""")).map { it.trim() }
+                if (markedSplit.size == batchLines.size) return markedSplit
+            }
+            // Last resort for small batches: request each line individually to guarantee 1-to-1 alignment
+            val perLine = batchLines.map { line -> fetchGoogleRomanization(line)?.trim().orEmpty() }
+            if (perLine.any { it.isNotEmpty() }) return perLine
+        }
+        return listOf(rawNl.trim())
+    }
+
+    private fun fetchGoogleRomanization(text: String): String? {
+        return try {
+            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=rm")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            }
+            try {
+                val form = "q=${enc(text)}"
+                conn.outputStream.use { it.write(form.toByteArray(StandardCharsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) return null
+                val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                val root = JSONArray(body)
+                val segments = root.optJSONArray(0) ?: return null
+                val out = StringBuilder()
+                for (i in 0 until segments.length()) {
+                    val seg = segments.optJSONArray(i) ?: continue
+                    val rm = seg.optString(3)
+                    if (!rm.isNullOrEmpty() && rm != "null") out.append(rm)
+                }
+                out.toString().takeIf { it.isNotBlank() }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Google Romanization failed: ${e.message}")
+            null
+        }
+    }
+
+    private val icuRomanizer: android.icu.text.Transliterator? by lazy {
+        runCatching {
+            android.icu.text.Transliterator.getInstance(
+                "Han-Latin; Katakana-Latin; Hiragana-Latin; Hangul-Latin; Cyrillic-Latin; Thai-Latin; Any-Latin",
+            )
+        }.getOrNull()
+    }
+
+    private fun romanizeOfflineIcu(text: String): String {
+        return runCatching {
+            icuRomanizer?.transliterate(text)?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        }.getOrDefault("")
+    }
+
+    /**
      * Queries all primary word-synced and line-synced sources concurrently (inspired by Square's
      * LyricsLibrary) and returns immediately as soon as the highest-priority true word-sync answer
      * arrives, falling back to the best synced line result within [PARALLEL_BUDGET_MS].
      */
     private val DEFAULT_ORDER_KEYS = listOf(
-        "APPLE_MUSIC", "BETTER_LYRICS", "KUGOU", "LRCLIB", "QQ_MUSIC", "LYRICS_OVH",
+        "APPLE_MUSIC", "BETTER_LYRICS", "KUGOU", "LRCLIB", "QQ_MUSIC", "YOUTUBE_MUSIC", "LYRICS_OVH",
     )
 
     private fun fetchParallelAuto(
@@ -286,6 +440,7 @@ internal object OnlineLyricFetcher {
             SourceTask("kugou", true) { tryKugou(rawTitle, cleanTitle, artist, durationMs) },
             SourceTask("lrclib", false) { tryLrclib(rawTitle, cleanTitle, artist, durationMs) },
             SourceTask("qq-music", false) { tryQqMusic(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("youtube-music", false) { tryYouTubeMusic(rawTitle, cleanTitle, artist, durationMs) },
         )
         // Clean up any stale pending upgrade entries older than 20s
         val nowStart = System.currentTimeMillis()
@@ -574,6 +729,301 @@ internal object OnlineLyricFetcher {
         } catch (e: Exception) {
             Log.w(TAG, "Better Lyrics failed: ${e.message}")
             null
+        }
+    }
+
+    private data class YtmCandidate(
+        val videoId: String,
+        val title: String,
+        val subtitle: String,
+        val durationMs: Long,
+    )
+
+    // 1b. YouTube Music InnerTube (ANDROID_MUSIC timed lyrics: LyricFind + Musixmatch, no auth)
+    private fun tryYouTubeMusic(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
+        return try {
+            val primaryArtist = primaryArtistName(artist)
+            val query = if (primaryArtist.isNotBlank()) "$cleanTitle $primaryArtist" else cleanTitle
+            val webCtx = JSONObject().put(
+                "client",
+                JSONObject()
+                    .put("clientName", "WEB_REMIX")
+                    .put("clientVersion", "1.20250101.01.00")
+                    .put("hl", "en")
+                    .put("gl", "US"),
+            )
+            val webHeaders = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Origin" to "https://music.youtube.com",
+                "Referer" to "https://music.youtube.com/",
+            )
+            val searchPayload = JSONObject()
+                .put("context", webCtx)
+                .put("query", query)
+                .put("params", "EgWKAQIIAWoMEAMQBBAJEAoQBRAV") // Songs filter (audio tracks)
+                .toString()
+            val searchBody = httpPostJson(
+                "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                searchPayload,
+                webHeaders,
+            ) ?: return null
+
+            val candidates = ArrayList<YtmCandidate>()
+            collectYtmSongCandidates(JSONObject(searchBody), candidates, 8)
+            if (candidates.isEmpty()) return null
+
+            val normQueryTitle = normalizeForMatch(cleanTitle)
+            val normRawTitle = normalizeForMatch(rawTitle)
+            val normArtist = normalizeForMatch(primaryArtist)
+            val variantKeywords = listOf(
+                "remix", "live", "acoustic", "cover", "karaoke", "instrumental",
+                "sped up", "speed up", "slowed", "reverb", "nightcore", "vocal", "extended", "mashup",
+            )
+            val queryHasVariant = variantKeywords.filter { it in normRawTitle }.toSet()
+            val ytmMaxDriftMs = 2_500L
+
+            var bestCandidate: YtmCandidate? = null
+            var bestScore = Long.MAX_VALUE
+            var bestDrift = 0L
+            for ((idx, cand) in candidates.withIndex()) {
+                val candTitleNorm = normalizeForMatch(cand.title)
+                val candSubNorm = normalizeForMatch(cand.subtitle)
+                val candFullNorm = "$candTitleNorm $candSubNorm"
+
+                // Reject variant mismatches (e.g., remix/live/acoustic/cover when original was requested)
+                val unexpectedVariant = variantKeywords.any { kw -> kw !in queryHasVariant && kw in candTitleNorm }
+                if (unexpectedVariant) continue
+
+                // Require reasonable title match so we never pull a different track of similar length
+                val titleMatches = normQueryTitle.isEmpty() ||
+                    candTitleNorm.contains(normQueryTitle) ||
+                    normQueryTitle.contains(candTitleNorm) ||
+                    tokenOverlapRatio(normQueryTitle, candTitleNorm) >= 0.55f
+                if (!titleMatches) continue
+
+                // Enforce tight duration window (<= 2.5s) whenever track duration is known
+                val drift = if (durationMs > 0L && cand.durationMs > 0L) {
+                    abs(cand.durationMs - durationMs)
+                } else if (durationMs > 0L) {
+                    continue
+                } else {
+                    idx * 1_500L
+                }
+                if (durationMs > 0L && drift > ytmMaxDriftMs) continue
+
+                val artistMatches = normArtist.isEmpty() ||
+                    candFullNorm.contains(normArtist) ||
+                    tokenOverlapRatio(normArtist, candSubNorm) >= 0.5f
+                val exactTitleBonus = if (candTitleNorm == normQueryTitle) 0L else 1_200L
+                val artistPenalty = if (artistMatches) 0L else 8_000L
+                val score = artistPenalty + exactTitleBonus + drift + idx * 150L
+                if (score < bestScore) {
+                    bestScore = score
+                    bestDrift = drift
+                    bestCandidate = cand
+                }
+            }
+            val selected = bestCandidate ?: return null
+            val videoId = selected.videoId
+
+            val nextPayload = JSONObject()
+                .put("context", webCtx)
+                .put("videoId", videoId)
+                .toString()
+            val nextBody = httpPostJson(
+                "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+                nextPayload,
+                webHeaders,
+            ) ?: return null
+            val browseId = Regex(""""browseId"\s*:\s*"(MPLYt_[^"]+)"""").find(nextBody)?.groupValues?.get(1)
+                ?: return null
+
+            val andCtx = JSONObject().put(
+                "client",
+                JSONObject()
+                    .put("clientName", "ANDROID_MUSIC")
+                    .put("clientVersion", "7.29.52")
+                    .put("androidSdkVersion", 34)
+                    .put("osName", "Android")
+                    .put("osVersion", "14")
+                    .put("hl", "en")
+                    .put("gl", "US"),
+            )
+            val andHeaders = mapOf(
+                "User-Agent" to "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
+                "X-YouTube-Client-Name" to "21",
+                "X-YouTube-Client-Version" to "7.29.52",
+            )
+            val browsePayload = JSONObject()
+                .put("context", andCtx)
+                .put("browseId", browseId)
+                .toString()
+            val browseBody = httpPostJson(
+                "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                browsePayload,
+                andHeaders,
+            ) ?: return null
+
+            val timedArr = findJsonArrayByKey(JSONObject(browseBody), "timedLyricsData") ?: return null
+            if (timedArr.length() == 0) return null
+
+            val parsedLines = ArrayList<Pair<Long, String>>(timedArr.length())
+            var overflowCount = 0
+            for (i in 0 until timedArr.length()) {
+                val item = timedArr.optJSONObject(i) ?: continue
+                val text = item.optString("lyricLine").trim()
+                if (text.isEmpty() || text.all { it == '♪' || it == '♫' || it.isWhitespace() }) continue
+                val startMs = item.optJSONObject("cueRange")
+                    ?.optString("startTimeMilliseconds")
+                    ?.toLongOrNull()
+                    ?.takeIf { it >= 0L }
+                    ?: continue
+                if (durationMs > 0L && startMs > durationMs + 2_500L) {
+                    overflowCount++
+                    continue
+                }
+                parsedLines.add(startMs to text)
+            }
+            if (parsedLines.isEmpty()) return null
+            // Reject lyrics whose timing heavily overshoots track duration (wrong edit/version)
+            if (durationMs > 0L && overflowCount > maxOf(2, parsedLines.size / 8)) return null
+
+            parsedLines.sortBy { it.first }
+            val lrcBuilder = StringBuilder()
+            for ((startMs, text) in parsedLines) {
+                lrcBuilder.append(formatLrcTime(startMs)).append(text).append('\n')
+            }
+
+            val srcMsg = Regex(""""sourceMessage"\s*:\s*"([^"]+)"""").find(browseBody)
+                ?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
+            val sourceTag = when {
+                srcMsg.contains("lyricfind") -> "ytmusic-lyricfind"
+                srcMsg.contains("musixmatch") -> "ytmusic-musixmatch"
+                else -> "youtube-music"
+            }
+            Log.i(TAG, "Fetched synced lyrics from YouTube Music ($sourceTag, vid=$videoId, title=${selected.title}, lines=${parsedLines.size}, drift=${bestDrift}ms)")
+            FetchedPayload(
+                source = sourceTag,
+                payloadJson = buildLrcPayload(rawTitle, artist, lrcBuilder.toString(), durationMs),
+                isTrueWordSync = false,
+                durationDiffMs = bestDrift,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "YouTube Music failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun normalizeForMatch(s: String): String {
+        val decomposed = java.text.Normalizer.normalize(s.lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+        return decomposed
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace('đ', 'd')
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun tokenOverlapRatio(a: String, b: String): Float {
+        val ta = a.split(' ').filter { it.length >= 2 }.toSet()
+        val tb = b.split(' ').filter { it.length >= 2 }.toSet()
+        if (ta.isEmpty() || tb.isEmpty()) return 0f
+        val common = ta.count { it in tb }
+        return common.toFloat() / minOf(ta.size, tb.size).toFloat()
+    }
+
+    private fun collectYtmSongCandidates(node: Any?, out: MutableList<YtmCandidate>, maxCount: Int) {
+        if (node == null || out.size >= maxCount) return
+        when (node) {
+            is JSONObject -> {
+                val renderer = node.optJSONObject("musicResponsiveListItemRenderer")
+                if (renderer != null) {
+                    val raw = renderer.toString()
+                    val vid = Regex(""""videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"""").find(raw)?.groupValues?.get(1)
+                    if (vid != null && out.none { it.videoId == vid }) {
+                        val flexCols = renderer.optJSONArray("flexColumns")
+                        val title = extractRunsText(
+                            flexCols?.optJSONObject(0)
+                                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                                ?.optJSONObject("text"),
+                        )
+                        val subtitle = extractRunsText(
+                            flexCols?.optJSONObject(1)
+                                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                                ?.optJSONObject("text"),
+                        )
+                        val durMatch = Regex("""(?:^|\s)(\d{1,2}):(\d{2})(?:\s|$)""").find(subtitle)
+                            ?: Regex(""""text"\s*:\s*"(\d{1,2}):(\d{2})"""").find(raw)
+                        val durMs = if (durMatch != null) {
+                            val min = durMatch.groupValues[1].toLongOrNull() ?: 0L
+                            val sec = durMatch.groupValues[2].toLongOrNull() ?: 0L
+                            (min * 60L + sec) * 1000L
+                        } else 0L
+                        out.add(YtmCandidate(vid, title, subtitle, durMs))
+                        if (out.size >= maxCount) return
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < maxCount) {
+                    collectYtmSongCandidates(node.opt(keys.next()), out, maxCount)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= maxCount) break
+                    collectYtmSongCandidates(node.opt(i), out, maxCount)
+                }
+            }
+        }
+    }
+
+    private fun extractRunsText(textObj: JSONObject?): String {
+        val runs = textObj?.optJSONArray("runs") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            val t = runs.optJSONObject(i)?.optString("text").orEmpty()
+            if (t.isNotEmpty()) sb.append(t)
+        }
+        return sb.toString().trim()
+    }
+
+    private fun findJsonArrayByKey(node: Any?, targetKey: String): JSONArray? {
+        when (node) {
+            is JSONObject -> {
+                val direct = node.optJSONArray(targetKey)
+                if (direct != null) return direct
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findJsonArrayByKey(node.opt(keys.next()), targetKey)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findJsonArrayByKey(node.opt(i), targetKey)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun httpPostJson(urlStr: String, jsonBody: String, headers: Map<String, String>): String? {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            conn.outputStream.use { it.write(jsonBody.toByteArray(StandardCharsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) null
+            else conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
         }
     }
 
