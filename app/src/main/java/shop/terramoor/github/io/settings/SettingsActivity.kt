@@ -1505,30 +1505,52 @@ private fun HomePage(
                 summary = stringResource(R.string.lockscreen_bridge_summary),
                 enabled = ready && state.settings.enabled,
             )
-            HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
-            TactileSwitchPreference(
-                checked = state.settings.lockscreenLyricArea,
-                onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, it) },
-                title = stringResource(R.string.lockscreen_lyric_area),
-                summary = stringResource(R.string.lockscreen_lyric_area_summary),
-                enabled = ready && state.settings.enabled,
-            )
-            HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
-            TactileSwitchPreference(
-                checked = state.settings.aodUnlockWhitelist,
-                onCheckedChange = { app.set(CapsuleSettings.AOD_UNLOCK_WHITELIST, it) },
-                title = stringResource(R.string.aod_unlock_whitelist),
-                summary = stringResource(R.string.aod_unlock_whitelist_summary),
-                enabled = ready && state.settings.enabled && state.settings.lockscreenBridge,
-            )
-            HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
-            TactileSwitchPreference(
-                checked = state.settings.customOverlayTuning,
-                onCheckedChange = { app.set(CapsuleSettings.CUSTOM_OVERLAY_TUNING, it) },
-                title = stringResource(R.string.custom_overlay_tuning),
-                summary = stringResource(R.string.custom_overlay_tuning_summary),
-                enabled = ready && state.settings.enabled && (state.settings.lockscreenBridge || state.settings.lockscreenLyricArea),
-            )
+            if (ColorOsCompat.isColorOs16) {
+                HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+                TactileSwitchPreference(
+                    checked = state.settings.lockscreenLyricArea,
+                    onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_LYRIC_AREA, it) },
+                    title = stringResource(R.string.lockscreen_lyric_area),
+                    summary = stringResource(R.string.lockscreen_lyric_area_summary),
+                    enabled = ready && state.settings.enabled,
+                )
+            }
+            val bridgeOrAreaActive = state.settings.lockscreenBridge ||
+                (ColorOsCompat.isColorOs16 && state.settings.lockscreenLyricArea)
+            AnimatedVisibility(
+                visible = bridgeOrAreaActive,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column {
+                    HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+                    TactileSwitchPreference(
+                        checked = state.settings.aodUnlockWhitelist,
+                        onCheckedChange = { app.set(CapsuleSettings.AOD_UNLOCK_WHITELIST, it) },
+                        title = stringResource(R.string.aod_unlock_whitelist),
+                        summary = stringResource(R.string.aod_unlock_whitelist_summary),
+                        enabled = ready && state.settings.enabled && state.settings.lockscreenBridge,
+                    )
+                    if (!ColorOsCompat.isColorOs16) {
+                        HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+                        TactileSwitchPreference(
+                            checked = state.settings.keepLockscreenOnInLyrics,
+                            onCheckedChange = { app.set(CapsuleSettings.KEEP_LOCKSCREEN_ON_IN_LYRICS, it) },
+                            title = stringResource(R.string.keep_lockscreen_on_in_lyrics),
+                            summary = stringResource(R.string.keep_lockscreen_on_in_lyrics_summary),
+                            enabled = ready && state.settings.enabled && state.settings.lockscreenBridge,
+                        )
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+                    TactileSwitchPreference(
+                        checked = state.settings.customOverlayTuning,
+                        onCheckedChange = { app.set(CapsuleSettings.CUSTOM_OVERLAY_TUNING, it) },
+                        title = stringResource(R.string.custom_overlay_tuning),
+                        summary = stringResource(R.string.custom_overlay_tuning_summary),
+                        enabled = ready && state.settings.enabled && bridgeOrAreaActive,
+                    )
+                }
+            }
         }
         val secondRowLabels = listOf(
             stringResource(R.string.second_row_translation),
@@ -1546,7 +1568,8 @@ private fun HomePage(
         )
         val dividerInset = Modifier.padding(horizontal = DividerDefaults.CardInset)
         AnimatedVisibility(
-            visible = state.settings.customOverlayTuning,
+            visible = state.settings.customOverlayTuning &&
+                (state.settings.lockscreenBridge || (ColorOsCompat.isColorOs16 && state.settings.lockscreenLyricArea)),
             enter = expandVertically(),
             exit = shrinkVertically(),
         ) {
@@ -1591,7 +1614,7 @@ private fun HomePage(
                         onSelectedIndexChange = { app.setAodMotion(motionOptions[it].first) },
                     )
                 }
-                val lsControlsEnabled = ready && state.settings.enabled && state.settings.lockscreenLyricArea
+                val lsControlsEnabled = ready && state.settings.enabled && (state.settings.lockscreenLyricArea || state.settings.lockscreenBridge)
                 SettingsGroup(stringResource(R.string.section_lockscreen_custom)) {
                     TactileSwitchPreference(
                         checked = state.settings.lockscreenDoubleLine,
@@ -1600,36 +1623,50 @@ private fun HomePage(
                         enabled = lsControlsEnabled,
                     )
                     HorizontalDivider(dividerInset)
+                    val lockscreenSecondRowOptions = if (ColorOsCompat.isColorOs16) {
+                        SecondRowContent.entries.toList()
+                    } else {
+                        SecondRowContent.entries.filter { it != SecondRowContent.LYRIC }
+                    }
+                    val lockscreenSecondRowLabels = lockscreenSecondRowOptions.map { option ->
+                        when (option) {
+                            SecondRowContent.LYRIC -> stringResource(R.string.second_row_lyric)
+                            SecondRowContent.TRANSLATION -> stringResource(R.string.second_row_translation)
+                            SecondRowContent.ROMANIZATION -> stringResource(R.string.second_row_romanization)
+                        }
+                    }
                     TuningDropdown(
                         title = stringResource(R.string.second_row_content),
-                        items = secondRowLabels,
-                        selectedIndex = state.settings.lockscreenSecondRowContent.ordinal,
+                        items = lockscreenSecondRowLabels,
+                        selectedIndex = lockscreenSecondRowOptions.indexOf(state.settings.lockscreenSecondRowContent).coerceAtLeast(0),
                         enabled = lsControlsEnabled && state.settings.lockscreenDoubleLine,
-                        onSelectedIndexChange = { app.setLockscreenSecondRowContent(SecondRowContent.entries[it]) },
+                        onSelectedIndexChange = { app.setLockscreenSecondRowContent(lockscreenSecondRowOptions[it]) },
                     )
-                    HorizontalDivider(dividerInset)
-                    TuningDropdown(
-                        title = stringResource(R.string.lyric_alignment),
-                        items = alignmentLabels,
-                        selectedIndex = state.settings.lockscreenLyricAlignment.ordinal,
-                        enabled = lsControlsEnabled,
-                        onSelectedIndexChange = { app.setLockscreenLyricAlignment(LyricAlignment.entries[it]) },
-                    )
-                    HorizontalDivider(dividerInset)
-                    TactileSwitchPreference(
-                        checked = state.settings.lockscreenIntroDots,
-                        onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_INTRO_DOTS, it) },
-                        title = stringResource(R.string.lyric_intro_dots),
-                        enabled = lsControlsEnabled,
-                    )
-                    HorizontalDivider(dividerInset)
-                    TuningDropdown(
-                        title = stringResource(R.string.section_motion),
-                        items = motionOptions.map { it.second },
-                        selectedIndex = motionOptions.indexOfFirst { it.first == state.settings.lockscreenMotion }.coerceAtLeast(0),
-                        enabled = lsControlsEnabled,
-                        onSelectedIndexChange = { app.setLockscreenMotion(motionOptions[it].first) },
-                    )
+                    if (ColorOsCompat.isColorOs16) {
+                        HorizontalDivider(dividerInset)
+                        TuningDropdown(
+                            title = stringResource(R.string.lyric_alignment),
+                            items = alignmentLabels,
+                            selectedIndex = state.settings.lockscreenLyricAlignment.ordinal,
+                            enabled = lsControlsEnabled,
+                            onSelectedIndexChange = { app.setLockscreenLyricAlignment(LyricAlignment.entries[it]) },
+                        )
+                        HorizontalDivider(dividerInset)
+                        TactileSwitchPreference(
+                            checked = state.settings.lockscreenIntroDots,
+                            onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_INTRO_DOTS, it) },
+                            title = stringResource(R.string.lyric_intro_dots),
+                            enabled = lsControlsEnabled,
+                        )
+                        HorizontalDivider(dividerInset)
+                        TuningDropdown(
+                            title = stringResource(R.string.section_motion),
+                            items = motionOptions.map { it.second },
+                            selectedIndex = motionOptions.indexOfFirst { it.first == state.settings.lockscreenMotion }.coerceAtLeast(0),
+                            enabled = lsControlsEnabled,
+                            onSelectedIndexChange = { app.setLockscreenMotion(motionOptions[it].first) },
+                        )
+                    }
                 }
             }
         }

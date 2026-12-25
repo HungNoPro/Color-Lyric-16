@@ -233,4 +233,11 @@
     <string name="lyric_cache_usage">Dung lượng bộ nhớ đệm: %1$s (%2$d tệp) — Nhấn để xoá</string>
     <string name="clear_lyric_cache_done">Đã xoá bộ nhớ đệm lời bài hát</string>
     <string name="contributor_title">Người đóng góp</string>
+    <string name="lyric_tint_texture">Kết cấu</string>
+    <string name="tune_texture_brightness">Độ sáng kết cấu</string>
+    <string name="tune_texture_contrast">Độ tương phản kết cấu</string>
+    <string name="tune_texture_saturation">Độ bão hòa kết cấu</string>
+    <string name="tune_texture_blur">Độ mờ kết cấu</string>
+    <string name="keep_lockscreen_on_in_lyrics">Giữ sáng màn hình khóa ở chế độ lời nhạc</string>
+    <string name="keep_lockscreen_on_in_lyrics_summary">Ngăn màn hình khóa bị tối hoặc tắt khi đang xem toàn bộ lời bài hát</string>
 </resources>

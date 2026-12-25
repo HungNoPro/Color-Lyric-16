@@ -105,6 +105,7 @@ internal data class CapsuleSettings(
     val lockscreenBridge: Boolean = true,
     val lockscreenLyricArea: Boolean = true,
     val aodUnlockWhitelist: Boolean = true,
+    val keepLockscreenOnInLyrics: Boolean = false,
     val customOverlayTuning: Boolean = false,
     val aodDoubleLine: Boolean = true,
     val aodSecondRowContent: SecondRowContent = SecondRowContent.TRANSLATION,
@@ -144,7 +145,7 @@ internal data class CapsuleSettings(
     val needsRomanization: Boolean
         get() = (doubleLine && secondRowContent == SecondRowContent.ROMANIZATION) ||
             (customOverlayTuning && lockscreenBridge && aodDoubleLine && aodSecondRowContent == SecondRowContent.ROMANIZATION) ||
-            (customOverlayTuning && lockscreenLyricArea && lockscreenDoubleLine && lockscreenSecondRowContent == SecondRowContent.ROMANIZATION)
+            (customOverlayTuning && (lockscreenLyricArea || lockscreenBridge) && lockscreenDoubleLine && lockscreenSecondRowContent == SecondRowContent.ROMANIZATION)
 
     fun withTuning(values: Map<CapsuleTuning, Int>): CapsuleSettings = copy(tuning = tuning + values)
 
@@ -200,6 +201,7 @@ internal data class CapsuleSettings(
         const val LOCKSCREEN_BRIDGE = "lockscreen_bridge"
         const val LOCKSCREEN_LYRIC_AREA = "lockscreen_lyric_area"
         const val AOD_UNLOCK_WHITELIST = "aod_unlock_whitelist"
+        const val KEEP_LOCKSCREEN_ON_IN_LYRICS = "keep_lockscreen_on_in_lyrics"
         const val CUSTOM_OVERLAY_TUNING = "custom_overlay_tuning"
         const val AOD_DOUBLE_LINE = "aod_double_line"
         const val AOD_SECOND_ROW_CONTENT = "aod_second_row_content"
@@ -255,6 +257,7 @@ internal data class CapsuleSettings(
                 lockscreenBridge = prefs.getBoolean(LOCKSCREEN_BRIDGE, defaults.lockscreenBridge),
                 lockscreenLyricArea = prefs.getBoolean(LOCKSCREEN_LYRIC_AREA, defaults.lockscreenLyricArea),
                 aodUnlockWhitelist = prefs.getBoolean(AOD_UNLOCK_WHITELIST, defaults.aodUnlockWhitelist),
+                keepLockscreenOnInLyrics = prefs.getBoolean(KEEP_LOCKSCREEN_ON_IN_LYRICS, defaults.keepLockscreenOnInLyrics),
                 customOverlayTuning = prefs.getBoolean(CUSTOM_OVERLAY_TUNING, defaults.customOverlayTuning),
                 aodDoubleLine = prefs.getBoolean(AOD_DOUBLE_LINE, defaults.aodDoubleLine),
                 aodSecondRowContent = prefs.enumValue(AOD_SECOND_ROW_CONTENT, defaults.aodSecondRowContent),

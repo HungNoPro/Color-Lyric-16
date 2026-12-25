@@ -14,6 +14,7 @@ import shop.terramoor.github.io.diagnostics.DiagnosticLog
 import shop.terramoor.github.io.diagnostics.DiagnosticProvider
 import shop.terramoor.github.io.diagnostics.diagnosticStack
 import shop.terramoor.github.io.settings.CapsuleSettings
+import shop.terramoor.github.io.settings.ColorOsCompat
 import java.lang.reflect.Method
 
 class TerraMoorModule : XposedModule() {
@@ -85,46 +86,120 @@ class TerraMoorModule : XposedModule() {
                 }
             }
             runtime.fluidCloudHooked = true
-            // Lockscreen & Notification media lyrics pipeline hook (ColorOS 16)
-            installOptional(hooks, "Lockscreen loadLyricInBg hook") {
-                val mgrCls = param.classLoader.loadClass("com.android.systemui.media.controls.pipeline.OplusMediaDataManagerEx")
-                val lyricDataCls = param.classLoader.loadClass("com.android.systemui.media.controls.models.player.OplusMediaLyricData")
-                val loadMethod = mgrCls.getDeclaredMethod(
-                    "loadLyricInBg",
-                    String::class.java,
-                    android.media.MediaMetadata::class.java,
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                    lyricDataCls,
-                )
-                hook(loadMethod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                    val original = chain.proceed()
-                    val hasExistingLines = if (original != null) {
-                        val lines = runCatching { lyricDataCls.getMethod("getLines").invoke(original) as? List<*> }.getOrNull()
-                        !lines.isNullOrEmpty()
-                    } else false
-                    if (hasExistingLines) return@intercept original
-                    val metadata = chain.args.getOrNull(1) as? android.media.MediaMetadata
-                    val song = chain.args.getOrNull(2) as? String
-                    val artist = chain.args.getOrNull(3) as? String
-                    runtime.loadLockscreenLyricSync(param.classLoader, metadata, song, artist) ?: original
-                }.also { runtime.lockscreenHooked = true }
+            if (!ColorOsCompat.isColorOs16) {
+                // ColorOS 17: SystemUIPlugin checks BaseBundle.getBoolean("isLyricSupported") and
+                // "immersiveFullBgEnable" and reads LRC lyrics via BaseBundle.getString("lyric")
+                // in com.oplus.systemui.plugins.shared.data.media.parse.a
+                installOptional(hooks, "COS17 BaseBundle isLyricSupported hook") {
+                    val bundleCls = android.os.BaseBundle::class.java
+                    val getBool1 = bundleCls.getDeclaredMethod("getBoolean", String::class.java)
+                    val getBool2 = bundleCls.getDeclaredMethod("getBoolean", String::class.java, Boolean::class.javaPrimitiveType)
+                    val getStr1 = bundleCls.getDeclaredMethod("getString", String::class.java)
+                    val getStr2 = bundleCls.getDeclaredMethod("getString", String::class.java, String::class.java)
+                    hooks += hook(getBool2).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        val key = chain.args.firstOrNull() as? String
+                        if ((key == "isLyricSupported" || key == "immersiveFullBgEnable") && runtime.isLockscreenBridgeEnabled()) {
+                            true
+                        } else {
+                            chain.proceed()
+                        }
+                    }
+                    hooks += hook(getStr1).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        val res = chain.proceed()
+                        val key = chain.args.firstOrNull() as? String
+                        if (key == "lyric" && (res as? String).isNullOrBlank() && runtime.isLockscreenBridgeEnabled()) {
+                            runtime.currentCleanLrcForCos17() ?: res
+                        } else {
+                            res
+                        }
+                    }
+                    hooks += hook(getStr2).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        val res = chain.proceed()
+                        val key = chain.args.firstOrNull() as? String
+                        if (key == "lyric" && (res as? String).isNullOrBlank() && runtime.isLockscreenBridgeEnabled()) {
+                            runtime.currentCleanLrcForCos17() ?: res
+                        } else {
+                            res
+                        }
+                    }
+                    hook(getBool1).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        val key = chain.args.firstOrNull() as? String
+                        if ((key == "isLyricSupported" || key == "immersiveFullBgEnable") && runtime.isLockscreenBridgeEnabled()) {
+                            true
+                        } else {
+                            chain.proceed()
+                        }
+                    }.also { runtime.lockscreenHooked = true }
+                }
+                // ColorOS 17: inject native "lyric" CustomAction into PlaybackState as fallback
+                installOptional(hooks, "COS17 PlaybackState lyric action hook") {
+                    val psCls = android.media.session.PlaybackState::class.java
+                    val getCustomActions = psCls.getDeclaredMethod("getCustomActions")
+                    hook(getCustomActions).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        val res = chain.proceed()
+                        if (!runtime.isLockscreenBridgeEnabled()) return@intercept res
+                        @Suppress("UNCHECKED_CAST")
+                        val existing = (res as? List<android.media.session.PlaybackState.CustomAction>).orEmpty()
+                        val hasLyric = existing.any {
+                            val name = it.name?.toString().orEmpty()
+                            val action = it.action.orEmpty()
+                            name.equals("lyric", ignoreCase = true) || action.equals("lyric", ignoreCase = true)
+                        }
+                        if (hasLyric) return@intercept res
+                        val lyricAction = android.media.session.PlaybackState.CustomAction.Builder(
+                            "lyric",
+                            "lyric",
+                            android.R.drawable.ic_media_play,
+                        ).build()
+                        ArrayList<android.media.session.PlaybackState.CustomAction>(existing.size + 1).apply {
+                            add(lyricAction)
+                            addAll(existing)
+                        }
+                    }.also { runtime.lockscreenHooked = true }
+                }
             }
-            // AOD & Lockscreen display policy unlock hooks (ColorOS 16)
-            installOptional(hooks, "AOD OplusMediaLyricData.isEnabled hook") {
-                val lyricDataCls = param.classLoader.loadClass("com.android.systemui.media.controls.models.player.OplusMediaLyricData")
-                val isEnabledMethod = lyricDataCls.getDeclaredMethod("isEnabled", Int::class.javaPrimitiveType)
-                hook(isEnabledMethod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                    if (runtime.isLockscreenBridgeEnabled()) true else chain.proceed()
-                }.also { runtime.aodHooked = true }
-            }
-            installOptional(hooks, "AOD Seedling LyricData.getEnabledAod hook") {
-                val seedlingLyricCls = param.classLoader.loadClass("com.oplus.systemui.seedlingservice.mediaControl.LyricData")
-                val getAod = seedlingLyricCls.getDeclaredMethod("getEnabledAod")
-                hook(getAod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                    if (runtime.isLockscreenBridgeEnabled()) true else chain.proceed()
-                }.also { runtime.aodHooked = true }
+            // Lockscreen & Notification media lyrics pipeline hook (ColorOS 16 only — on COS 17 this overwrites the song title)
+            if (ColorOsCompat.isColorOs16) {
+                installOptional(hooks, "Lockscreen loadLyricInBg hook") {
+                    val mgrCls = param.classLoader.loadClass("com.android.systemui.media.controls.pipeline.OplusMediaDataManagerEx")
+                    val lyricDataCls = param.classLoader.loadClass("com.android.systemui.media.controls.models.player.OplusMediaLyricData")
+                    val loadMethod = mgrCls.getDeclaredMethod(
+                        "loadLyricInBg",
+                        String::class.java,
+                        android.media.MediaMetadata::class.java,
+                        String::class.java,
+                        String::class.java,
+                        String::class.java,
+                        lyricDataCls,
+                    )
+                    hook(loadMethod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        val original = chain.proceed()
+                        val hasExistingLines = if (original != null) {
+                            val lines = runCatching { lyricDataCls.getMethod("getLines").invoke(original) as? List<*> }.getOrNull()
+                            !lines.isNullOrEmpty()
+                        } else false
+                        if (hasExistingLines) return@intercept original
+                        val metadata = chain.args.getOrNull(1) as? android.media.MediaMetadata
+                        val song = chain.args.getOrNull(2) as? String
+                        val artist = chain.args.getOrNull(3) as? String
+                        runtime.loadLockscreenLyricSync(param.classLoader, metadata, song, artist) ?: original
+                    }.also { runtime.lockscreenHooked = true }
+                }
+                // AOD & Lockscreen display policy unlock hooks (ColorOS 16)
+                installOptional(hooks, "AOD OplusMediaLyricData.isEnabled hook") {
+                    val lyricDataCls = param.classLoader.loadClass("com.android.systemui.media.controls.models.player.OplusMediaLyricData")
+                    val isEnabledMethod = lyricDataCls.getDeclaredMethod("isEnabled", Int::class.javaPrimitiveType)
+                    hook(isEnabledMethod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        if (runtime.isLockscreenBridgeEnabled()) true else chain.proceed()
+                    }.also { runtime.aodHooked = true }
+                }
+                installOptional(hooks, "AOD Seedling LyricData.getEnabledAod hook") {
+                    val seedlingLyricCls = param.classLoader.loadClass("com.oplus.systemui.seedlingservice.mediaControl.LyricData")
+                    val getAod = seedlingLyricCls.getDeclaredMethod("getEnabledAod")
+                    hook(getAod).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        if (runtime.isLockscreenBridgeEnabled()) true else chain.proceed()
+                    }.also { runtime.aodHooked = true }
+                }
             }
             // Unlock ColorOS 16 AOD media whitelist (Spotify-only restriction -> allow ALL music players)
             installOptional(hooks, "AOD all-player whitelist unlock") {
@@ -306,13 +381,14 @@ class TerraMoorModule : XposedModule() {
                 val getNotif = seedlingLyricCls.getDeclaredMethod("getEnabledNotification")
                 hook(getNotif).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
                     when {
+                        !ColorOsCompat.isColorOs16 -> false
                         runtime.isLockscreenLyricAreaEnabled() -> false
                         runtime.isLockscreenBridgeEnabled() -> true
                         else -> chain.proceed()
                     }
                 }
             }
-            journal.note("Hook status: fluidCloud=${runtime.fluidCloudHooked}, lockscreen=${runtime.lockscreenHooked}, aod=${runtime.aodHooked}")
+            journal.note("Hook status: cos16=${ColorOsCompat.isColorOs16}, fluidCloud=${runtime.fluidCloudHooked}, lockscreen=${runtime.lockscreenHooked}, aod=${runtime.aodHooked}")
             journal.note("Required media publication hook installed: ${publication.declaringClass.name}#${publication.name}")
             Log.i(TAG, "SystemUI hooks ready")
             journal.note("SystemUI host hooks installed")
@@ -400,6 +476,240 @@ class TerraMoorModule : XposedModule() {
             plugin.layout?.let { method -> installOptional(hooks, "Plugin layout hook") {
                 after(method) { receiver, _, _ -> runtime.containerLaidOut(receiver) }
             } }
+            if (!ColorOsCompat.isColorOs16) {
+                installOptional(hooks, "COS17 MPSectionViewModel lyricUiMode=false hook") {
+                    val pluginLoader = plugin.draw.declaringClass.classLoader
+                        ?: throw NativeContract.Mismatch("missing plugin classLoader")
+                    val cls = pluginLoader.loadClass(
+                        "com.oplus.systemui.plugins.shared.template.section.media.MPSectionViewModel\$lyricUiMode\$1"
+                    )
+                    val invokeSuspend = cls.getDeclaredMethod("invokeSuspend", Any::class.java)
+                    hook(invokeSuspend).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        if (runtime.isLockscreenBridgeEnabled()) java.lang.Boolean.FALSE else chain.proceed()
+                    }
+                }
+                installOptional(hooks, "COS17 TextView.setText title-lyric guard") {
+                    val setText = android.widget.TextView::class.java.getDeclaredMethod(
+                        "setText",
+                        CharSequence::class.java,
+                    )
+                    hook(setText).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        if (runtime.isLockscreenBridgeEnabled()) {
+                            val tv = chain.thisObject as? android.widget.TextView
+                            val s = chain.args.firstOrNull()?.toString()?.trim()
+                            if (tv != null && !s.isNullOrEmpty()) {
+                                if (tv.id != android.view.View.NO_ID) {
+                                    val title = runtime.currentSongTitleForCos17()
+                                    val artist = runtime.currentArtistForCos17()
+                                    val name = runCatching { tv.resources.getResourceEntryName(tv.id) }.getOrNull() ?: ""
+                                    if (!title.isNullOrBlank() && s != title && runtime.isLyricLineForCos17(s)) {
+                                        if (name.contains("title", ignoreCase = true) ||
+                                            name.contains("song", ignoreCase = true) ||
+                                            name.contains("name", ignoreCase = true)
+                                        ) {
+                                            return@intercept chain.proceed(arrayOf(title))
+                                        }
+                                    }
+                                    if (!title.isNullOrBlank() && !artist.isNullOrBlank() && s != artist &&
+                                        s.startsWith(title) && s.contains(artist) &&
+                                        !name.contains("title", ignoreCase = true) &&
+                                        !name.contains("song", ignoreCase = true)
+                                    ) {
+                                        return@intercept chain.proceed(arrayOf(artist))
+                                    }
+                                }
+                                if (runtime.isLyricLineForCos17(s)) {
+                                    val gravity = runtime.cos17LockscreenGravity()
+                                    if (gravity != null) {
+                                        tv.gravity = gravity
+                                    }
+                                    if (s.endsWith(")")) {
+                                        val raw = chain.args.firstOrNull() as? CharSequence
+                                        val rawStr = raw?.toString()
+                                        val rawOpenIdx = rawStr?.lastIndexOf(" (") ?: -1
+                                        if (raw != null && rawStr != null && rawOpenIdx > 0) {
+                                            val spannable = android.text.SpannableStringBuilder(raw)
+                                            spannable.setSpan(
+                                                android.text.style.RelativeSizeSpan(0.75f),
+                                                rawOpenIdx,
+                                                rawStr.length,
+                                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                                            )
+                                            return@intercept chain.proceed(arrayOf(spannable))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        chain.proceed()
+                    }
+                }
+                installOptional(hooks, "COS17 MPSectionViewModel canUpdateLyric=false hook") {
+                    val pluginLoader = plugin.draw.declaringClass.classLoader
+                        ?: throw NativeContract.Mismatch("missing plugin classLoader")
+                    val cls = pluginLoader.loadClass(
+                        "com.oplus.systemui.plugins.shared.template.section.media.MPSectionViewModel\$canUpdateLyric\$1"
+                    )
+                    val invokeSuspend = cls.getDeclaredMethod("invokeSuspend", Any::class.java)
+                    hook(invokeSuspend).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        if (runtime.isLockscreenBridgeEnabled()) java.lang.Boolean.FALSE else chain.proceed()
+                    }
+                }
+                installOptional(hooks, "COS17 TextView.setText title-lyric guard") {
+                    val setText = android.widget.TextView::class.java.getDeclaredMethod(
+                        "setText",
+                        CharSequence::class.java,
+                    )
+                    hook(setText).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
+                        if (runtime.isLockscreenBridgeEnabled()) {
+                            val tv = chain.thisObject as? android.widget.TextView
+                            val s = chain.args.firstOrNull()?.toString()?.trim()
+                            if (tv != null && !s.isNullOrEmpty()) {
+                                if (tv.id != android.view.View.NO_ID) {
+                                    val title = runtime.currentSongTitleForCos17()
+                                    val artist = runtime.currentArtistForCos17()
+                                    val name = runCatching { tv.resources.getResourceEntryName(tv.id) }.getOrNull() ?: ""
+                                    if (!title.isNullOrBlank() && s != title && runtime.isLyricLineForCos17(s)) {
+                                        if (name.contains("title", ignoreCase = true) ||
+                                            name.contains("song", ignoreCase = true) ||
+                                            name.contains("name", ignoreCase = true)
+                                        ) {
+                                            return@intercept chain.proceed(arrayOf(title))
+                                        }
+                                    }
+                                    if (!title.isNullOrBlank() && !artist.isNullOrBlank() && s != artist &&
+                                        s.startsWith(title) && s.contains(artist) &&
+                                        !name.contains("title", ignoreCase = true) &&
+                                        !name.contains("song", ignoreCase = true)
+                                    ) {
+                                        return@intercept chain.proceed(arrayOf(artist))
+                                    }
+                                }
+                                if (runtime.isLyricLineForCos17(s)) {
+                                    val gravity = runtime.cos17LockscreenGravity()
+                                    if (gravity != null) {
+                                        tv.gravity = gravity
+                                    }
+                                    if (s.endsWith(")")) {
+                                        val raw = chain.args.firstOrNull() as? CharSequence
+                                        val rawStr = raw?.toString()
+                                        val rawOpenIdx = rawStr?.lastIndexOf(" (") ?: -1
+                                        if (raw != null && rawStr != null && rawOpenIdx > 0) {
+                                            val spannable = android.text.SpannableStringBuilder(raw)
+                                            spannable.setSpan(
+                                                android.text.style.RelativeSizeSpan(0.75f),
+                                                rawOpenIdx,
+                                                rawStr.length,
+                                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                                            )
+                                            return@intercept chain.proceed(arrayOf(spannable))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        chain.proceed()
+                    }
+                }
+                installOptional(hooks, "COS17 LyricsRecyclerView keepScreenOn hook") {
+                    val pluginLoader = plugin.draw.declaringClass.classLoader
+                        ?: throw NativeContract.Mismatch("missing plugin classLoader")
+                    val rvCls = pluginLoader.loadClass(
+                        "com.oplus.systemui.plugins.shared.template.component.media.view.LyricsRecyclerView"
+                    )
+                    val onDraw = findMethodInHierarchy(rvCls, "onDraw", Canvas::class.java)
+                        ?: throw NativeContract.Mismatch("missing LyricsRecyclerView.onDraw")
+                    val onDetach = findMethodInHierarchy(rvCls, "onDetachedFromWindow")
+                    var wakeLock: android.os.PowerManager.WakeLock? = null
+                    var activeView: android.view.View? = null
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                    val userActivityMethod = runCatching {
+                        android.os.PowerManager::class.java.getMethod(
+                            "userActivity",
+                            Long::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                        )
+                    }.getOrNull()
+                    val visRect = android.graphics.Rect()
+                    val immersiveLyricVis = java.util.concurrent.atomic.AtomicBoolean(true)
+                    fun isLyricsScreenVisible(v: android.view.View?): Boolean {
+                        if (!immersiveLyricVis.get()) return false
+                        if (v == null || !v.isAttachedToWindow || !v.isShown || v.alpha <= 0.05f) return false
+                        if (v.width <= 0 || v.height <= 0 || v.scaleX <= 0.1f || v.scaleY <= 0.1f) return false
+                        var p: android.view.ViewParent? = v.parent
+                        while (p is android.view.View) {
+                            if (p.alpha <= 0.05f || p.visibility != android.view.View.VISIBLE || p.scaleX <= 0.1f || p.scaleY <= 0.1f) return false
+                            p = p.parent
+                        }
+                        if (!runtime.isKeepLockscreenOnInLyricsEnabled() || !runtime.isActivelyPlaying()) return false
+                        val minH = (v.resources.displayMetrics.heightPixels / 3).coerceAtLeast(500)
+                        return v.getGlobalVisibleRect(visRect) && visRect.height() > minH
+                    }
+                    val heartbeat = object : Runnable {
+                        override fun run() {
+                            val v = activeView
+                            if (isLyricsScreenVisible(v)) {
+                                runCatching { wakeLock?.acquire(15_000L) }
+                                runCatching {
+                                    val pm = v!!.context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                                    if (pm != null && userActivityMethod != null) {
+                                        userActivityMethod.invoke(pm, android.os.SystemClock.uptimeMillis(), 0, 0)
+                                    }
+                                }
+                                handler.postDelayed(this, 1_000L)
+                            } else {
+                                v?.keepScreenOn = false
+                                runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+                                activeView = null
+                            }
+                        }
+                    }
+                    if (onDetach != null) {
+                        hooks += after(onDetach) { receiver, _, _ ->
+                            (receiver as? android.view.View)?.keepScreenOn = false
+                            activeView = null
+                            handler.removeCallbacks(heartbeat)
+                            runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+                        }
+                    }
+                    runCatching {
+                        val lr0Cls = pluginLoader.loadClass("com.oplus.systemui.plugins.r8.lr0")
+                        val lr0Invoke = lr0Cls.getDeclaredMethod("invoke", Any::class.java)
+                        hooks += after(lr0Invoke) { _, args, _ ->
+                            val vis = args.firstOrNull() as? Boolean ?: return@after
+                            immersiveLyricVis.set(vis)
+                            if (!vis) {
+                                activeView = null
+                                handler.removeCallbacks(heartbeat)
+                                runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+                            }
+                        }
+                    }
+                    after(onDraw) { receiver, _, _ ->
+                        val v = receiver as? android.view.View ?: return@after
+                        val want = isLyricsScreenVisible(v)
+                        if (v.keepScreenOn != want) v.keepScreenOn = want
+                        if (want) {
+                            if (wakeLock == null) {
+                                val pm = v.context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                                @Suppress("DEPRECATION")
+                                wakeLock = pm?.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "ColorLyric:LockscreenLyrics")
+                                    ?.apply { setReferenceCounted(false) }
+                            }
+                            if (activeView !== v) {
+                                activeView = v
+                                handler.removeCallbacks(heartbeat)
+                                handler.post(heartbeat)
+                            }
+                        } else {
+                            activeView = null
+                            handler.removeCallbacks(heartbeat)
+                            if (wakeLock?.isHeld == true) runCatching { wakeLock?.release() }
+                        }
+                    }
+                }
+            }
             return hooks
         } catch (failure: Throwable) {
             hooks.forEach { it.unhook() }

@@ -202,6 +202,7 @@
     <string name="lyric_source_mode">Preferred lyric source</string>
     <string name="source_auto">Auto (Word-sync first)</string>
     <string name="source_apple_music" translatable="false">Apple Music</string>
+    <string name="source_lrc_red" translatable="false">lrc.red (TTML)</string>
     <string name="source_better_lyrics" translatable="false">Better Lyrics</string>
     <string name="source_youtube_music" translatable="false">YouTube Music</string>
     <string name="source_lrclib" translatable="false">LRCLIB</string>
@@ -236,6 +237,8 @@
     <string name="lockscreen_lyric_area_summary">Expand the lock screen media card with a dedicated live lyrics strip</string>
     <string name="aod_unlock_whitelist">Unlock AOD player whitelist</string>
     <string name="aod_unlock_whitelist_summary">Allow all music players on AOD (removes Spotify-only limit)</string>
+    <string name="keep_lockscreen_on_in_lyrics">Keep lockscreen on in lyrics view</string>
+    <string name="keep_lockscreen_on_in_lyrics_summary">Prevent the lockscreen from dimming or turning off while viewing full lyrics</string>
     <string name="custom_overlay_tuning">Customize AOD &amp; Lockscreen separately</string>
     <string name="custom_overlay_tuning_summary">When off, AOD and Lockscreen sync with Fluid Cloud tuning</string>
     <string name="section_aod_custom">Always-On Display (AOD)</string>

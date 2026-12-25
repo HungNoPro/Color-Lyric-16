@@ -23,9 +23,9 @@ class LyricCountdownTest {
     @Test fun dotsCompleteWholeBreathsBeforeTheFinalSecond() {
         fun scale(elapsed: Long) = countdownDotScale(elapsed, 11000L, isIntro = true)
         assertEquals(1f, scale(0L), 0f)
-        assertEquals(1.25f, scale(2500L), 0f)
+        assertEquals(1.4f, scale(2500L), 0f)
         assertEquals(1f, scale(5000L), 0f)
-        assertEquals(1.25f, scale(7500L), 0f)
+        assertEquals(1.4f, scale(7500L), 0f)
         assertEquals(1f, scale(9999L), 0.0001f)
         assertEquals(1f, scale(10000L), 0f)
         assertEquals(1f, scale(11000L), 0f)
@@ -33,9 +33,9 @@ class LyricCountdownTest {
 
     @Test fun shortIntroHoldsScaleAndInterludeLeavesRoomBeforeBreathing() {
         assertEquals(1f, countdownDotScale(1500L, 3999L, isIntro = true), 0f)
-        assertEquals(1.25f, countdownDotScale(1500L, 4000L, isIntro = true), 0f)
+        assertEquals(1.4f, countdownDotScale(1500L, 4000L, isIntro = true), 0f)
         assertEquals(1f, countdownDotScale(500L, 7500L, isIntro = false), 0f)
-        assertEquals(1.25f, countdownDotScale(3500L, 7500L, isIntro = false), 0f)
+        assertEquals(1.4f, countdownDotScale(3500L, 7500L, isIntro = false), 0f)
         assertEquals(1f, countdownDotScale(6500L, 7500L, isIntro = false), 0f)
     }
 

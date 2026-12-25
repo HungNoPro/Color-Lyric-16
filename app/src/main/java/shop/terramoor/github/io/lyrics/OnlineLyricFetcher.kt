@@ -384,7 +384,10 @@ internal object OnlineLyricFetcher {
             try {
                 val form = "q=${enc(text)}"
                 conn.outputStream.use { it.write(form.toByteArray(StandardCharsets.UTF_8)) }
-                if (conn.responseCode !in 200..299) return null
+                if (conn.responseCode !in 200..299) {
+                Log.w(TAG, "Google Translate HTTP ${conn.responseCode}")
+                return null
+            }
                 val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
                 val root = JSONArray(body)
                 val segments = root.optJSONArray(0) ?: return null
@@ -1273,33 +1276,50 @@ internal object OnlineLyricFetcher {
     }
 
     private fun translateBlockGoogle(text: String, targetLang: String): String? {
-        return try {
-            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${enc(targetLang)}&dt=t")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                doOutput = true
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+        val endpoints = listOf(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${enc(targetLang)}&dt=t",
+            "https://translate.google.com/translate_a/single?client=gtx&sl=auto&tl=${enc(targetLang)}&dt=t",
+            "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=auto&tl=${enc(targetLang)}&dt=t",
+        )
+        for (endpoint in endpoints) {
+            val res = try {
+                val url = URL(endpoint)
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    doOutput = true
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                }
+                val form = "q=${enc(text)}"
+                conn.outputStream.use { it.write(form.toByteArray(StandardCharsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) {
+                    Log.w(TAG, "Google Translate HTTP ${conn.responseCode} ($endpoint)")
+                    null
+                } else {
+                    val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                    val root = JSONArray(body)
+                    val segments = root.optJSONArray(0)
+                    if (segments == null) {
+                        null
+                    } else {
+                        val out = StringBuilder()
+                        for (i in 0 until segments.length()) {
+                            val seg = segments.optJSONArray(i) ?: continue
+                            val piece = seg.optString(0)
+                            if (!piece.isNullOrEmpty() && piece != "null") out.append(piece)
+                        }
+                        out.toString().takeIf { it.isNotBlank() }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Google Translate failed: ${e.message}")
+                null
             }
-            val form = "q=${enc(text)}"
-            conn.outputStream.use { it.write(form.toByteArray(StandardCharsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            val root = JSONArray(body)
-            val segments = root.optJSONArray(0) ?: return null
-            val out = StringBuilder()
-            for (i in 0 until segments.length()) {
-                val seg = segments.optJSONArray(i) ?: continue
-                val piece = seg.optString(0)
-                if (!piece.isNullOrEmpty() && piece != "null") out.append(piece)
-            }
-            out.toString().takeIf { it.isNotBlank() }
-        } catch (e: Exception) {
-            Log.w(TAG, "Google Translate failed: ${e.message}")
-            null
+            if (res != null) return res
         }
+        return null
     }
 
     @Volatile
@@ -1340,7 +1360,7 @@ internal object OnlineLyricFetcher {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 doOutput = true
-                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }

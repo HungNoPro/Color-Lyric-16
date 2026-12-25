@@ -33,6 +33,7 @@ import shop.terramoor.github.io.lyrics.Timeline
 import shop.terramoor.github.io.settings.CapsuleSettings
 import shop.terramoor.github.io.settings.CapsuleSettingsUpdate
 import shop.terramoor.github.io.settings.CapsuleTuning
+import shop.terramoor.github.io.settings.ColorOsCompat
 import shop.terramoor.github.io.settings.NoLyricsMode
 import shop.terramoor.github.io.settings.PauseBehavior
 import java.lang.ref.WeakReference
@@ -199,13 +200,21 @@ internal class CapsuleRuntime(
 
     fun isLockscreenBridgeEnabled(): Boolean = settings.enabled && settings.lockscreenBridge
 
-    fun isLockscreenLyricAreaEnabled(): Boolean = settings.enabled && settings.lockscreenLyricArea
+    fun isKeepLockscreenOnInLyricsEnabled(): Boolean =
+        !ColorOsCompat.isColorOs16 && settings.enabled && settings.lockscreenBridge && settings.keepLockscreenOnInLyrics
+
+    fun isActivelyPlaying(): Boolean =
+        session?.controller?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+
+    fun isLockscreenLyricAreaEnabled(): Boolean = ColorOsCompat.isColorOs16 && settings.enabled && settings.lockscreenLyricArea
 
     fun onLockscreenMediaRowMeasured(row: ViewGroup) {
+        if (!ColorOsCompat.isColorOs16) return
         lockscreenOverlay.onCustomRowMeasured(row)
     }
 
     fun onLockscreenMediaRowLayout(row: ViewGroup) {
+        if (!ColorOsCompat.isColorOs16) return
         lockscreenOverlay.onCustomRowLayout(row)
     }
 
@@ -327,6 +336,7 @@ internal class CapsuleRuntime(
     }
 
     private fun updateAodLyricViews(frame: LyricFrame?) {
+        if (!ColorOsCompat.isColorOs16) return
         if (!isLockscreenBridgeEnabled()) return
         val titleTv = aodTitleView.get()?.takeIf { it.isAttachedToWindow } ?: return
         val artistTv = aodArtistView.get()?.takeIf { it.isAttachedToWindow }
@@ -514,6 +524,7 @@ internal class CapsuleRuntime(
     }
 
     fun injectSeedlingLyrics(title: String?, artist: String?, lrc: String) {
+        if (!ColorOsCompat.isColorOs16) return
         if (!isLockscreenBridgeEnabled() || !host.isSeedlingMediaMode) return
         val controller = mediaController.get() ?: return
         val cleanLrc = stripInlineWordTimestamps(lrc)
@@ -542,6 +553,64 @@ internal class CapsuleRuntime(
         }
     }
 
+    @Volatile private var lastCos17Lrc: String? = null
+
+    fun currentCleanLrcForCos17(): String? {
+        if (!isLockscreenBridgeEnabled()) return null
+        val offsetMs = session?.lyricOffsetMs ?: 0L
+        val activeTimeline = session?.timeline
+        val doubleLine = if (settings.customOverlayTuning) settings.lockscreenDoubleLine else settings.doubleLine
+        val secondRow = if (settings.customOverlayTuning) settings.lockscreenSecondRowContent else settings.secondRowContent
+        if (activeTimeline != null && activeTimeline.lines.isNotEmpty() && doubleLine) {
+            val sb = StringBuilder()
+            val lines = activeTimeline.lines
+            for (i in lines.indices) {
+                val line = lines[i]
+                val tsMs = (line.startMs - offsetMs).coerceAtLeast(0L)
+                val ts = String.format(
+                    java.util.Locale.ROOT,
+                    "[%02d:%02d.%02d]",
+                    tsMs / 60_000L,
+                    (tsMs % 60_000L) / 1000L,
+                    (tsMs % 1000L) / 10L,
+                )
+                val sub = when (secondRow) {
+                    shop.terramoor.github.io.settings.SecondRowContent.TRANSLATION -> line.translation?.takeIf { it.isNotBlank() }
+                    shop.terramoor.github.io.settings.SecondRowContent.ROMANIZATION -> line.romanization?.takeIf { it.isNotBlank() }
+                    shop.terramoor.github.io.settings.SecondRowContent.LYRIC -> null
+                }
+                if (!sub.isNullOrBlank()) {
+                    sb.append(ts).append(line.text).append(" (").append(sub).append(")\n")
+                } else {
+                    sb.append(ts).append(line.text).append('\n')
+                }
+            }
+            val built = sb.toString().trimEnd()
+            if (built.isNotBlank()) return built
+        }
+        val baseLrc = lastCos17Lrc?.takeIf { it.isNotBlank() } ?: return "[00:00.00] "
+        return if (offsetMs == 0L) baseLrc else shiftLrcTimestamps(baseLrc, -offsetMs)
+    }
+
+    private fun shiftLrcTimestamps(lrc: String, deltaMs: Long): String {
+        if (deltaMs == 0L) return lrc
+        return Regex("\\[(\\d{2}):(\\d{2})\\.(\\d{1,3})]").replace(lrc) { m ->
+            val min = m.groupValues[1].toLongOrNull() ?: 0L
+            val sec = m.groupValues[2].toLongOrNull() ?: 0L
+            val fracStr = m.groupValues[3]
+            val fracMs = when (fracStr.length) {
+                1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                else -> fracStr.take(3).toLongOrNull() ?: 0L
+            }
+            val shifted = (min * 60_000L + sec * 1000L + fracMs + deltaMs).coerceAtLeast(0L)
+            val newMin = shifted / 60_000L
+            val newSec = (shifted % 60_000L) / 1000L
+            val newCentis = (shifted % 1000L) / 10L
+            String.format(java.util.Locale.ROOT, "[%02d:%02d.%02d]", newMin, newSec, newCentis)
+        }
+    }
+
     private fun stripInlineWordTimestamps(lrc: String): String {
         val noAngleTags = INLINE_WORD_TIMESTAMP_REGEX.replace(lrc, "")
         // Normalize 3-digit millisecond line timestamps [mm:ss.xxx] to standard 2-digit [mm:ss.xx] for ColorOS LyricParser
@@ -551,11 +620,42 @@ internal class CapsuleRuntime(
     }
 
     fun bridgeLyricInfo(metadata: MediaMetadata): String? {
+        if (!ColorOsCompat.isColorOs16) return null
         if (readingNativeMetadata.get() == true) return null
         if (!settings.enabled || !settings.lockscreenBridge) return null
         val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.lowercase(java.util.Locale.ROOT)
             ?.takeIf { it.isNotEmpty() } ?: return null
         return bridgedPayloadsByTitle[title]
+    }
+
+    fun cos17LockscreenGravity(): Int? {
+        if (!isLockscreenBridgeEnabled()) return null
+        val align = if (settings.customOverlayTuning) settings.lockscreenLyricAlignment else settings.lyricAlignment
+        return when (align) {
+            shop.terramoor.github.io.settings.LyricAlignment.LEFT -> android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+            shop.terramoor.github.io.settings.LyricAlignment.CENTER -> android.view.Gravity.CENTER
+        }
+    }
+
+    fun currentSongTitleForCos17(): String? {
+        return session?.controller?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+    }
+
+    fun currentArtistForCos17(): String? {
+        return session?.controller?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+    }
+
+    fun isLyricLineForCos17(text: String): Boolean {
+        val needle = text.trim()
+        if (needle.isEmpty()) return false
+        val lrcRegex = Regex("^(\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?\\])+")
+        val sources = listOfNotNull(lastCos17Lrc, currentCleanLrcForCos17())
+        return sources.any { raw ->
+            raw.lineSequence().any { line ->
+                val stripped = line.replace(lrcRegex, "").trim()
+                stripped == needle
+            }
+        }
     }
 
     private fun readNativeLyricInfo(data: MediaMetadata?): String? {
@@ -575,7 +675,9 @@ internal class CapsuleRuntime(
             val obj = org.json.JSONObject(payload)
             val lrc = obj.optString("lyric")
             if (lrc.isNotEmpty()) {
-                obj.put("lyric", stripInlineWordTimestamps(lrc))
+                val clean = stripInlineWordTimestamps(lrc)
+                obj.put("lyric", clean)
+                lastCos17Lrc = clean
             }
             val rawLrc = obj.optString("rawLyric")
             if (rawLrc.isNotEmpty()) {
@@ -1295,11 +1397,11 @@ internal class CapsuleRuntime(
             nextLineDelayMs = nextDelay,
         )
 
-        val titleTv = aodTitleView.get()?.takeIf { it.isAttachedToWindow }
+        val titleTv = if (ColorOsCompat.isColorOs16) aodTitleView.get()?.takeIf { it.isAttachedToWindow } else null
         if (titleTv != null && first != null && titleTv.text?.toString() != first) {
             titleTv.text = first
         }
-        val artistTv = aodArtistView.get()?.takeIf { it.isAttachedToWindow }
+        val artistTv = if (ColorOsCompat.isColorOs16) aodArtistView.get()?.takeIf { it.isAttachedToWindow } else null
         if (artistTv != null && second != null && artistTv.text?.toString() != second) {
             artistTv.text = second
         }
@@ -1944,6 +2046,7 @@ internal class CapsuleRuntime(
         }
 
         private fun requestOnlineTranslation(current: Timeline, seq: Long) {
+            Log.i(TAG, "[translate] check auto=${settings.autoTranslateVi}, seq=$seq, prevSeq=$onlineTranslateSeq, lines=${current.lines.size}, hasTr=${current.lines.any { !it.translation.isNullOrBlank() }}")
             if (!settings.autoTranslateVi) return
             if (onlineTranslateSeq == seq) return
             if (current.lines.isEmpty() || current.lines.any { !it.translation.isNullOrBlank() }) return
@@ -2087,6 +2190,16 @@ internal class CapsuleRuntime(
         fun playbackChanged(state: PlaybackState?) {
             val now = SystemClock.elapsedRealtime()
             val expectedPosition = playback.clock(duration).position(now)
+            val isContinuousPlaying = state != null &&
+                lastPlaybackState == PlaybackState.STATE_PLAYING &&
+                state.state == PlaybackState.STATE_PLAYING &&
+                state.position >= 0L
+            if (isContinuousPlaying) {
+                val delta = state.position - expectedPosition
+                // Ignore small backward/forward jitter from noisy periodic MediaSession updates
+                // (e.g. Mochy Music spamming position updates while playing continuously).
+                if (delta in -1200L..400L) return
+            }
             if (!playback.update(state?.state, state?.position ?: -1L, state?.lastPositionUpdateTime ?: 0L,
                     state?.playbackSpeed ?: 0f, duration, now)) return
             val seek = state != null && lastPlaybackState == state.state && state.position >= 0L &&
@@ -2180,6 +2293,7 @@ internal class CapsuleRuntime(
                 isTrueWordSync = false
                 lyricOffsetMs = 0L
                 offsetInitializedForTrack = false
+                lastCos17Lrc = null
             }
             val nextDuration = data.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0L }
                 ?: if (changed) 0L else duration

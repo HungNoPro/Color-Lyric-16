@@ -143,6 +143,7 @@ class TerraMoorApp : Application(), XposedServiceHelper.OnServiceListener {
             CapsuleSettings.LOCKSCREEN_BRIDGE -> current.copy(lockscreenBridge = checked)
             CapsuleSettings.LOCKSCREEN_LYRIC_AREA -> current.copy(lockscreenLyricArea = checked)
             CapsuleSettings.AOD_UNLOCK_WHITELIST -> current.copy(aodUnlockWhitelist = checked)
+            CapsuleSettings.KEEP_LOCKSCREEN_ON_IN_LYRICS -> current.copy(keepLockscreenOnInLyrics = checked)
             CapsuleSettings.CUSTOM_OVERLAY_TUNING -> current.copy(customOverlayTuning = checked)
             CapsuleSettings.AOD_DOUBLE_LINE -> current.copy(aodDoubleLine = checked)
             CapsuleSettings.AOD_INTRO_DOTS -> current.copy(aodIntroDots = checked)
