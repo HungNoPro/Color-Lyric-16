@@ -40,7 +40,7 @@ internal enum class PauseBehavior { KEEP_CURRENT, RESTORE_NATIVE }
 internal enum class SecondRowContent { TRANSLATION, ROMANIZATION, LYRIC }
 internal enum class LyricSwitchMode { AFTER_END, AT_NEXT_START }
 internal enum class MissingTranslationMode { SINGLE_LINE, DOUBLE_LYRICS }
-internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, YOUTUBE_MUSIC, LRCLIB, KUGOU, QQ_MUSIC, LYRICS_OVH, EXTERNAL_ONLY }
+internal enum class LyricSourceMode { AUTO, APPLE_MUSIC, BETTER_LYRICS, YOUTUBE_MUSIC, LRCLIB, KUGOU, QQ_MUSIC, LYRICS_OVH, YOUTUBE_CAPTIONS, EXTERNAL_ONLY }
 internal enum class TranslateTargetLang(val code: String, val label: String) {
     SYSTEM("system", "System"),
     VI("vi", "Tiếng Việt"),
@@ -99,6 +99,7 @@ internal data class CapsuleSettings(
     val noLyricsMode: NoLyricsMode = DEFAULT_NO_LYRICS_MODE,
     val pauseBehavior: PauseBehavior = PauseBehavior.KEEP_CURRENT,
     val lyricSourceMode: LyricSourceMode = LyricSourceMode.AUTO,
+    val enabledLyricSources: Set<String> = DEFAULT_ENABLED_LYRIC_SOURCES,
     val interpolateWordLyrics: Boolean = false,
     val autoTranslateVi: Boolean = true,
     val translateTargetLang: TranslateTargetLang = TranslateTargetLang.SYSTEM,
@@ -113,6 +114,8 @@ internal data class CapsuleSettings(
     val aodMotion: LineMotion = LineMotion.UP,
     val aodLyricAlignment: LyricAlignment = LyricAlignment.CENTER,
     val lockscreenDoubleLine: Boolean = true,
+    val lockscreenSecondRowNewline: Boolean = false,
+    val lockscreenSecondRowScale: Int = 100,
     val lockscreenSecondRowContent: SecondRowContent = SecondRowContent.TRANSLATION,
     val lockscreenIntroDots: Boolean = true,
     val lockscreenMotion: LineMotion = LineMotion.UP,
@@ -195,6 +198,10 @@ internal data class CapsuleSettings(
         const val NO_LYRICS = "no_lyrics_mode"
         const val PAUSE_BEHAVIOR = "pause_behavior"
         const val LYRIC_SOURCE_MODE = "lyric_source_mode"
+        const val ENABLED_LYRIC_SOURCES = "enabled_lyric_sources"
+        val DEFAULT_ENABLED_LYRIC_SOURCES = setOf(
+            "APPLE_MUSIC", "BETTER_LYRICS", "YOUTUBE_MUSIC", "LRCLIB", "KUGOU", "QQ_MUSIC", "LYRICS_OVH",
+        )
         const val INTERPOLATE_WORD_LYRICS = "interpolate_word_lyrics"
         const val AUTO_TRANSLATE_VI = "auto_translate_vi"
         const val TRANSLATE_TARGET_LANG = "translate_target_lang"
@@ -209,6 +216,8 @@ internal data class CapsuleSettings(
         const val AOD_MOTION = "aod_motion"
         const val AOD_LYRIC_ALIGNMENT = "aod_lyric_alignment"
         const val LOCKSCREEN_DOUBLE_LINE = "lockscreen_double_line"
+        const val LOCKSCREEN_SECOND_ROW_NEWLINE = "lockscreen_second_row_newline"
+        const val LOCKSCREEN_SECOND_ROW_SCALE = "lockscreen_second_row_scale"
         const val LOCKSCREEN_SECOND_ROW_CONTENT = "lockscreen_second_row_content"
         const val LOCKSCREEN_INTRO_DOTS = "lockscreen_intro_dots"
         const val LOCKSCREEN_MOTION = "lockscreen_motion"
@@ -251,6 +260,11 @@ internal data class CapsuleSettings(
                 noLyricsMode = prefs.enumValue(NO_LYRICS, defaults.noLyricsMode),
                 pauseBehavior = prefs.enumValue(PAUSE_BEHAVIOR, defaults.pauseBehavior),
                 lyricSourceMode = prefs.enumValue(LYRIC_SOURCE_MODE, defaults.lyricSourceMode),
+                enabledLyricSources = if (prefs.contains(ENABLED_LYRIC_SOURCES)) {
+                    decodePackageSet(prefs.getString(ENABLED_LYRIC_SOURCES, null))
+                } else {
+                    defaults.enabledLyricSources
+                },
                 interpolateWordLyrics = prefs.getBoolean(INTERPOLATE_WORD_LYRICS, defaults.interpolateWordLyrics),
                 autoTranslateVi = prefs.getBoolean(AUTO_TRANSLATE_VI, defaults.autoTranslateVi),
                 translateTargetLang = prefs.enumValue(TRANSLATE_TARGET_LANG, defaults.translateTargetLang),
@@ -265,6 +279,8 @@ internal data class CapsuleSettings(
                 aodMotion = LineMotion.fromStored(prefs.getString(AOD_MOTION, null)) ?: defaults.aodMotion,
                 aodLyricAlignment = prefs.enumValue(AOD_LYRIC_ALIGNMENT, defaults.aodLyricAlignment),
                 lockscreenDoubleLine = prefs.getBoolean(LOCKSCREEN_DOUBLE_LINE, defaults.lockscreenDoubleLine),
+                lockscreenSecondRowNewline = prefs.getBoolean(LOCKSCREEN_SECOND_ROW_NEWLINE, defaults.lockscreenSecondRowNewline),
+                lockscreenSecondRowScale = prefs.getInt(LOCKSCREEN_SECOND_ROW_SCALE, defaults.lockscreenSecondRowScale),
                 lockscreenSecondRowContent = prefs.enumValue(LOCKSCREEN_SECOND_ROW_CONTENT, defaults.lockscreenSecondRowContent),
                 lockscreenIntroDots = prefs.getBoolean(LOCKSCREEN_INTRO_DOTS, defaults.lockscreenIntroDots),
                 lockscreenMotion = LineMotion.fromStored(prefs.getString(LOCKSCREEN_MOTION, null)) ?: defaults.lockscreenMotion,

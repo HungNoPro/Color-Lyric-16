@@ -143,11 +143,24 @@ class TerraMoorApp : Application(), XposedServiceHelper.OnServiceListener {
             CapsuleSettings.LOCKSCREEN_BRIDGE -> current.copy(lockscreenBridge = checked)
             CapsuleSettings.LOCKSCREEN_LYRIC_AREA -> current.copy(lockscreenLyricArea = checked)
             CapsuleSettings.AOD_UNLOCK_WHITELIST -> current.copy(aodUnlockWhitelist = checked)
-            CapsuleSettings.KEEP_LOCKSCREEN_ON_IN_LYRICS -> current.copy(keepLockscreenOnInLyrics = checked)
+            CapsuleSettings.KEEP_LOCKSCREEN_ON_IN_LYRICS -> {
+                sendBroadcast(
+                    android.content.Intent("shop.terramoor.github.io.ACTION_SETTINGS_UPDATED")
+                        .putExtra("keep_on", checked),
+                )
+                current.copy(keepLockscreenOnInLyrics = checked)
+            }
             CapsuleSettings.CUSTOM_OVERLAY_TUNING -> current.copy(customOverlayTuning = checked)
             CapsuleSettings.AOD_DOUBLE_LINE -> current.copy(aodDoubleLine = checked)
             CapsuleSettings.AOD_INTRO_DOTS -> current.copy(aodIntroDots = checked)
             CapsuleSettings.LOCKSCREEN_DOUBLE_LINE -> current.copy(lockscreenDoubleLine = checked)
+            CapsuleSettings.LOCKSCREEN_SECOND_ROW_NEWLINE -> {
+                sendBroadcast(
+                    android.content.Intent("shop.terramoor.github.io.ACTION_SETTINGS_UPDATED")
+                        .putExtra("newline", checked),
+                )
+                current.copy(lockscreenSecondRowNewline = checked)
+            }
             CapsuleSettings.LOCKSCREEN_INTRO_DOTS -> current.copy(lockscreenIntroDots = checked)
             CapsuleSettings.AUTO_CLEAR_CACHE -> current.copy(autoClearCache = checked)
             CapsuleSettings.APP_WHITELIST_ENABLED -> current.copy(appWhitelistEnabled = checked)
@@ -283,6 +296,40 @@ class TerraMoorApp : Application(), XposedServiceHelper.OnServiceListener {
         }
     }
 
+    internal fun setLockscreenSecondRowScale(scale: Int) {
+        val clamped = scale.coerceIn(50, 130)
+        sendBroadcast(
+            android.content.Intent("shop.terramoor.github.io.ACTION_SETTINGS_UPDATED")
+                .putExtra("scale", clamped),
+        )
+        save(state.value.settings.copy(lockscreenSecondRowScale = clamped)) {
+            putInt(CapsuleSettings.LOCKSCREEN_SECOND_ROW_SCALE, clamped)
+        }
+    }
+
+    internal fun setEnabledLyricSources(sources: Set<String>) {
+        val clean = sources.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val current = state.value.settings
+        getSharedPreferences("lyric_sources_prefs", MODE_PRIVATE)
+            .edit()
+            .putString(CapsuleSettings.ENABLED_LYRIC_SOURCES, CapsuleSettings.encodePackageSet(clean))
+            .apply()
+        val resetMode = current.lyricSourceMode != LyricSourceMode.AUTO &&
+            current.lyricSourceMode != LyricSourceMode.EXTERNAL_ONLY &&
+            current.lyricSourceMode.name !in clean
+        val next = if (resetMode) {
+            current.copy(enabledLyricSources = clean, lyricSourceMode = LyricSourceMode.AUTO)
+        } else {
+            current.copy(enabledLyricSources = clean)
+        }
+        save(next) {
+            putString(CapsuleSettings.ENABLED_LYRIC_SOURCES, CapsuleSettings.encodePackageSet(clean))
+            if (resetMode) {
+                putString(CapsuleSettings.LYRIC_SOURCE_MODE, LyricSourceMode.AUTO.name)
+            }
+        }
+    }
+
     internal suspend fun snapshotForBackup(): CapsuleSettings? {
         flushTuning()
         idle.first { it }
@@ -327,6 +374,13 @@ class TerraMoorApp : Application(), XposedServiceHelper.OnServiceListener {
         enqueueTuning()
         idle.value = false
         showSettings(next)
+        sendBroadcast(
+            android.content.Intent("shop.terramoor.github.io.ACTION_SETTINGS_UPDATED")
+                .putExtra("refresh_all", true)
+                .putExtra("keep_on", next.keepLockscreenOnInLyrics)
+                .putExtra("newline", next.lockscreenSecondRowNewline)
+                .putExtra("scale", next.lockscreenSecondRowScale),
+        )
         val write = Write(edit)
         writes.addLast(write)
         pumpWrites()

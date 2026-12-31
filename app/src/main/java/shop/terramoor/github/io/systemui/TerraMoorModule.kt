@@ -529,10 +529,25 @@ class TerraMoorModule : XposedModule() {
                                         val rawOpenIdx = rawStr?.lastIndexOf(" (") ?: -1
                                         if (raw != null && rawStr != null && rawOpenIdx > 0) {
                                             val spannable = android.text.SpannableStringBuilder(raw)
+                                            val scale = runtime.lockscreenSecondRowScaleFactor()
+                                            android.util.Log.i("TerraMoor", "cos17 lockscreen lyric: scale=$scale newline=${runtime.isLockscreenSecondRowNewline()}")
+                                            val spanStart = if (runtime.isLockscreenSecondRowNewline()) {
+                                                tv.isSingleLine = false
+                                                if (tv.maxLines == 1) tv.maxLines = 4
+                                                spannable.replace(rawOpenIdx, rawOpenIdx + 2, "\n")
+                                                if (spannable.endsWith(")")) {
+                                                    spannable.delete(spannable.length - 1, spannable.length)
+                                                }
+                                                rawOpenIdx + 1
+                                            } else {
+                                                rawOpenIdx
+                                            }
+                                            spannable.getSpans(spanStart, spannable.length, android.text.style.MetricAffectingSpan::class.java)
+                                                ?.forEach { spannable.removeSpan(it) }
                                             spannable.setSpan(
-                                                android.text.style.RelativeSizeSpan(0.75f),
-                                                rawOpenIdx,
-                                                rawStr.length,
+                                                android.text.style.RelativeSizeSpan(scale),
+                                                spanStart,
+                                                spannable.length,
                                                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                                             )
                                             return@intercept chain.proceed(arrayOf(spannable))
@@ -596,10 +611,25 @@ class TerraMoorModule : XposedModule() {
                                         val rawOpenIdx = rawStr?.lastIndexOf(" (") ?: -1
                                         if (raw != null && rawStr != null && rawOpenIdx > 0) {
                                             val spannable = android.text.SpannableStringBuilder(raw)
+                                            val scale = runtime.lockscreenSecondRowScaleFactor()
+                                            android.util.Log.i("TerraMoor", "cos17 lockscreen lyric: scale=$scale newline=${runtime.isLockscreenSecondRowNewline()}")
+                                            val spanStart = if (runtime.isLockscreenSecondRowNewline()) {
+                                                tv.isSingleLine = false
+                                                if (tv.maxLines == 1) tv.maxLines = 4
+                                                spannable.replace(rawOpenIdx, rawOpenIdx + 2, "\n")
+                                                if (spannable.endsWith(")")) {
+                                                    spannable.delete(spannable.length - 1, spannable.length)
+                                                }
+                                                rawOpenIdx + 1
+                                            } else {
+                                                rawOpenIdx
+                                            }
+                                            spannable.getSpans(spanStart, spannable.length, android.text.style.MetricAffectingSpan::class.java)
+                                                ?.forEach { spannable.removeSpan(it) }
                                             spannable.setSpan(
-                                                android.text.style.RelativeSizeSpan(0.75f),
-                                                rawOpenIdx,
-                                                rawStr.length,
+                                                android.text.style.RelativeSizeSpan(scale),
+                                                spanStart,
+                                                spannable.length,
                                                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                                             )
                                             return@intercept chain.proceed(arrayOf(spannable))
@@ -650,6 +680,7 @@ class TerraMoorModule : XposedModule() {
                         override fun run() {
                             val v = activeView
                             if (isLyricsScreenVisible(v)) {
+                                v?.keepScreenOn = true
                                 runCatching { wakeLock?.acquire(15_000L) }
                                 runCatching {
                                     val pm = v!!.context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager

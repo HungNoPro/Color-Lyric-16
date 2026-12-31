@@ -366,6 +366,15 @@ class SettingsActivity : ComponentActivity() {
         updateDownloadState = GitHubUpdates.DownloadState.Downloading(0L, release.apkSizeBytes)
         updateDownloadJob = lifecycleScope.launch {
             try {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        File(cacheDir, "updates").listFiles()?.forEach { f ->
+                            if (f.isFile && f.name.endsWith(".apk", ignoreCase = true)) {
+                                f.delete()
+                            }
+                        }
+                    }
+                }
                 val apkFile = GitHubUpdates.downloadApk(
                     context = this@SettingsActivity,
                     downloadUrl = url,
@@ -376,7 +385,6 @@ class SettingsActivity : ComponentActivity() {
                     },
                 )
                 updateDownloadState = GitHubUpdates.DownloadState.Ready(apkFile)
-                onReadyToInstall(apkFile)
             } catch (_: CancellationException) {
                 updateDownloadState = GitHubUpdates.DownloadState.Idle
             } catch (error: Throwable) {
@@ -391,9 +399,37 @@ class SettingsActivity : ComponentActivity() {
         updateDownloadState = GitHubUpdates.DownloadState.Idle
     }
 
+    private fun hasRootAccess(): Boolean = try {
+        val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
+        p.waitFor() == 0
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun installApkViaRootAndRestartSystemUi(apkFile: File) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val ok = try {
+                val cmd = "pm install -r \"${apkFile.absolutePath}\" && killall com.android.systemui"
+                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+                p.waitFor() == 0
+            } catch (_: Throwable) {
+                false
+            }
+            if (!ok) {
+                withContext(Dispatchers.Main) {
+                    launchApkInstaller(apkFile)
+                }
+            }
+        }
+    }
+
     private fun installDownloadedApk(apkFile: File, onNeedPermission: () -> Unit) {
         if (!apkFile.exists()) {
             updateDownloadState = GitHubUpdates.DownloadState.Failed(null)
+            return
+        }
+        if (hasRootAccess()) {
+            installApkViaRootAndRestartSystemUi(apkFile)
             return
         }
         if (!packageManager.canRequestPackageInstalls()) {
@@ -1201,6 +1237,15 @@ private fun UpdateAvailableDialog(
             }
         }
         is GitHubUpdates.DownloadState.Ready -> {
+            val hasRoot by produceState(initialValue = false) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        Runtime.getRuntime().exec(arrayOf("su", "-c", "id")).waitFor() == 0
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+            }
             CouiDialog(
                 onDismissRequest = onDismiss,
                 dark = dark,
@@ -1217,7 +1262,7 @@ private fun UpdateAvailableDialog(
                     },
                 ),
                 confirmAction = CouiDialogAction(
-                    text = stringResource(R.string.update_install_now),
+                    text = if (hasRoot) "Cài đặt & Khởi động lại SystemUI" else stringResource(R.string.update_install_now),
                     style = CouiDialogActionStyle.Primary,
                     colors = CouiDialogDefaults.primaryActionColors(accent),
                     onClick = {
@@ -1642,6 +1687,46 @@ private fun HomePage(
                         enabled = lsControlsEnabled && state.settings.lockscreenDoubleLine,
                         onSelectedIndexChange = { app.setLockscreenSecondRowContent(lockscreenSecondRowOptions[it]) },
                     )
+                    HorizontalDivider(dividerInset)
+                    TactileSwitchPreference(
+                        checked = state.settings.lockscreenSecondRowNewline,
+                        onCheckedChange = { app.set(CapsuleSettings.LOCKSCREEN_SECOND_ROW_NEWLINE, it) },
+                        title = "Buộc dòng thứ 2 xuống dòng",
+                        enabled = lsControlsEnabled && state.settings.lockscreenDoubleLine,
+                    )
+                    HorizontalDivider(dividerInset)
+                    var sliderScale by remember(state.settings.lockscreenSecondRowScale) {
+                        mutableStateOf(state.settings.lockscreenSecondRowScale.toFloat())
+                    }
+                    LaunchedEffect(sliderScale) {
+                        val target = sliderScale.toInt()
+                        if (target != state.settings.lockscreenSecondRowScale) {
+                            kotlinx.coroutines.delay(150)
+                            app.setLockscreenSecondRowScale(target)
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(text = "Cỡ chữ dòng thứ 2", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(text = "${sliderScale.toInt()}%", fontSize = 13.sp, color = Color.Gray)
+                        }
+                        com.itos.coui.slider.Slider(
+                            value = sliderScale,
+                            onValueChange = { v: Float -> sliderScale = v },
+                            onValueChangeFinished = { app.setLockscreenSecondRowScale(sliderScale.toInt()) },
+                            valueRange = 60f..120f,
+                            enabled = lsControlsEnabled && state.settings.lockscreenDoubleLine,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     if (ColorOsCompat.isColorOs16) {
                         HorizontalDivider(dividerInset)
                         TuningDropdown(
@@ -1690,17 +1775,24 @@ private fun LyricsPage(
         LyricSourceMode.APPLE_MUSIC to stringResource(R.string.source_apple_music),
         LyricSourceMode.BETTER_LYRICS to stringResource(R.string.source_better_lyrics),
         LyricSourceMode.YOUTUBE_MUSIC to stringResource(R.string.source_youtube_music),
+        LyricSourceMode.YOUTUBE_CAPTIONS to "YouTube Captions",
         LyricSourceMode.LRCLIB to stringResource(R.string.source_lrclib),
         LyricSourceMode.KUGOU to stringResource(R.string.source_kugou),
         LyricSourceMode.QQ_MUSIC to stringResource(R.string.source_qq_music),
         LyricSourceMode.LYRICS_OVH to stringResource(R.string.source_lyrics_ovh),
         LyricSourceMode.EXTERNAL_ONLY to stringResource(R.string.source_external_only),
     )
-    val selectedSourceIndex = sourceOptions.indexOfFirst { it.first == state.settings.lyricSourceMode }.coerceAtLeast(0)
+    val visibleSourceOptions = sourceOptions.filter { (mode, _) ->
+        mode == LyricSourceMode.AUTO ||
+            mode == LyricSourceMode.EXTERNAL_ONLY ||
+            mode.name in state.settings.enabledLyricSources
+    }
+    val selectedSourceIndex = visibleSourceOptions.indexOfFirst { it.first == state.settings.lyricSourceMode }.coerceAtLeast(0)
     val langOptions = TranslateTargetLang.entries.map { lang ->
         lang to if (lang == TranslateTargetLang.SYSTEM) stringResource(R.string.translate_lang_system) else lang.label
     }
     val selectedLangIndex = langOptions.indexOfFirst { it.first == state.settings.translateTargetLang }.coerceAtLeast(0)
+    var showEnabledSourcesDialog by remember { mutableStateOf(false) }
     var cacheStats by remember {
         mutableStateOf(shop.terramoor.github.io.lyrics.OnlineLyricFetcher.CacheStats(0, 0L))
     }
@@ -1940,13 +2032,79 @@ private fun LyricsPage(
         SettingsGroup(stringResource(R.string.section_lyrics_source)) {
             TuningDropdown(
                 title = stringResource(R.string.lyric_source_mode),
-                items = sourceOptions.map { it.second },
+                items = visibleSourceOptions.map { it.second },
                 selectedIndex = selectedSourceIndex,
                 enabled = ready,
                 onSelectedIndexChange = { idx ->
-                    sourceOptions.getOrNull(idx)?.first?.let(app::setLyricSourceMode)
+                    visibleSourceOptions.getOrNull(idx)?.first?.let(app::setLyricSourceMode)
                 },
             )
+            HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
+            val enabledCount = state.settings.enabledLyricSources.size
+            val toggleableSources = sourceOptions.filter {
+                it.first != LyricSourceMode.AUTO && it.first != LyricSourceMode.EXTERNAL_ONLY
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = ready) { showEnabledSourcesDialog = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Nguồn lyric được sử dụng",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Đang bật $enabledCount/${toggleableSources.size} nguồn",
+                        fontSize = 13.sp,
+                        color = Color.Gray,
+                    )
+                }
+            }
+            var draftSelection by remember(showEnabledSourcesDialog, state.settings.enabledLyricSources) {
+                mutableStateOf(state.settings.enabledLyricSources)
+            }
+            if (showEnabledSourcesDialog) {
+                CouiDialog(
+                    title = "Nguồn lyric được sử dụng",
+                    placement = CouiDialogPlacement.Center,
+                    onDismissRequest = { showEnabledSourcesDialog = false },
+                    dismissAction = CouiDialogAction(
+                        stringResource(android.R.string.cancel),
+                        onClick = { showEnabledSourcesDialog = false },
+                    ),
+                    confirmAction = CouiDialogAction(
+                        stringResource(android.R.string.ok),
+                        onClick = {
+                            app.setEnabledLyricSources(draftSelection)
+                            showEnabledSourcesDialog = false
+                        },
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        toggleableSources.forEach { (mode, label) ->
+                            val key = mode.name
+                            val checked = key in draftSelection
+                            TactileSwitchPreference(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    draftSelection = if (isChecked) draftSelection + key else draftSelection - key
+                                },
+                                title = label,
+                                enabled = ready,
+                            )
+                        }
+                    }
+                }
+            }
             HorizontalDivider(Modifier.padding(horizontal = DividerDefaults.CardInset))
             TactileSwitchPreference(
                 checked = state.settings.interpolateWordLyrics,

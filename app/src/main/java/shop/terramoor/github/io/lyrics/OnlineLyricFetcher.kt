@@ -57,13 +57,22 @@ internal object OnlineLyricFetcher {
         context: Context, title: String, artist: String?, durationMs: Long,
         sourceMode: String = "AUTO",
         forceRefresh: Boolean = false,
+        enabledSourcesOverride: Set<String>? = null,
     ): FetchedPayload? {
         if (sourceMode == "EXTERNAL_ONLY") return null
         val rawTitle = title.trim()
         val cleanTitle = sanitizeTrackTitle(rawTitle)
         if (cleanTitle.isEmpty()) return null
         val rawArtist = artist?.trim().orEmpty()
-        val cacheKey = sha256("lyrics_v9|$sourceMode|$cleanTitle|$rawArtist|${durationMs / 1000}")
+        val localPrefs = context.getSharedPreferences("lyric_sources_prefs", Context.MODE_PRIVATE)
+        val enabledSources = if (localPrefs.contains(shop.terramoor.github.io.settings.CapsuleSettings.ENABLED_LYRIC_SOURCES)) {
+            shop.terramoor.github.io.settings.CapsuleSettings.decodePackageSet(
+                localPrefs.getString(shop.terramoor.github.io.settings.CapsuleSettings.ENABLED_LYRIC_SOURCES, null),
+            )
+        } else {
+            enabledSourcesOverride ?: shop.terramoor.github.io.settings.CapsuleSettings.DEFAULT_ENABLED_LYRIC_SOURCES
+        }
+        val cacheKey = sha256("lyrics_v9|$sourceMode|${enabledSources.sorted().joinToString(",")}|$cleanTitle|$rawArtist|${durationMs / 1000}")
         if (!forceRefresh) {
             readCache(context, cacheKey)?.let { cached ->
                 val obj = try { JSONObject(cached) } catch (_: Exception) { null }
@@ -81,18 +90,19 @@ internal object OnlineLyricFetcher {
         }
 
         val fetched = if (sourceMode == "AUTO") {
-            fetchParallelAuto(rawTitle, cleanTitle, rawArtist, durationMs, cacheKey)
+            fetchParallelAuto(rawTitle, cleanTitle, rawArtist, durationMs, cacheKey, enabledSources)
         } else {
             val providersByKey = mapOf<String, () -> FetchedPayload?>(
                 "APPLE_MUSIC" to { tryAppleMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "BETTER_LYRICS" to { tryBetterLyrics(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "YOUTUBE_MUSIC" to { tryYouTubeMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
+                "YOUTUBE_CAPTIONS" to { tryYouTubeCaptions(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "KUGOU" to { tryKugou(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "LRCLIB" to { tryLrclib(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "QQ_MUSIC" to { tryQqMusic(rawTitle, cleanTitle, rawArtist, durationMs) },
                 "LYRICS_OVH" to { tryLyricsOvh(rawTitle, cleanTitle, rawArtist, durationMs) },
             )
-            val orderedKeys = (listOf(sourceMode) + DEFAULT_ORDER_KEYS).distinct()
+            val orderedKeys = (listOf(sourceMode) + DEFAULT_ORDER_KEYS).distinct().filter { it == sourceMode || it in enabledSources }
             orderedKeys.firstNotNullOfOrNull { key -> providersByKey[key]?.invoke() }
         }
 
@@ -427,24 +437,27 @@ internal object OnlineLyricFetcher {
      * arrives, falling back to the best synced line result within [PARALLEL_BUDGET_MS].
      */
     private val DEFAULT_ORDER_KEYS = listOf(
-        "APPLE_MUSIC", "BETTER_LYRICS", "KUGOU", "LRCLIB", "QQ_MUSIC", "YOUTUBE_MUSIC", "LYRICS_OVH",
+        "APPLE_MUSIC", "BETTER_LYRICS", "KUGOU", "LRCLIB", "QQ_MUSIC", "YOUTUBE_MUSIC", "LYRICS_OVH", "YOUTUBE_CAPTIONS",
     )
 
     private fun fetchParallelAuto(
         rawTitle: String, cleanTitle: String, artist: String, durationMs: Long,
         cacheKey: String,
+        enabledSources: Set<String> = shop.terramoor.github.io.settings.CapsuleSettings.DEFAULT_ENABLED_LYRIC_SOURCES,
     ): FetchedPayload? {
-        data class SourceTask(val name: String, val wordCapable: Boolean, val fn: () -> FetchedPayload?)
+        data class SourceTask(val key: String, val name: String, val wordCapable: Boolean, val fn: () -> FetchedPayload?)
         val tasks = listOf(
-            SourceTask("lyricsplus", true) { tryLyricsPlus(rawTitle, cleanTitle, artist, durationMs) },
-            SourceTask("lossless", true) { tryLossless(rawTitle, cleanTitle, artist, durationMs) },
-            SourceTask("apple-paxsenix", true) { tryAppleMusicPaxsenix(rawTitle, cleanTitle, artist, durationMs) },
-            SourceTask("better-lyrics", true) { tryBetterLyrics(rawTitle, cleanTitle, artist, durationMs) },
-            SourceTask("kugou", true) { tryKugou(rawTitle, cleanTitle, artist, durationMs) },
-            SourceTask("lrclib", false) { tryLrclib(rawTitle, cleanTitle, artist, durationMs) },
-            SourceTask("qq-music", false) { tryQqMusic(rawTitle, cleanTitle, artist, durationMs) },
-            SourceTask("youtube-music", false) { tryYouTubeMusic(rawTitle, cleanTitle, artist, durationMs) },
-        )
+            SourceTask("APPLE_MUSIC", "lyricsplus", true) { tryLyricsPlus(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("APPLE_MUSIC", "lossless", true) { tryLossless(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("APPLE_MUSIC", "apple-paxsenix", true) { tryAppleMusicPaxsenix(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("BETTER_LYRICS", "better-lyrics", true) { tryBetterLyrics(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("KUGOU", "kugou", true) { tryKugou(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("LRCLIB", "lrclib", false) { tryLrclib(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("QQ_MUSIC", "qq-music", false) { tryQqMusic(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("YOUTUBE_MUSIC", "youtube-music", false) { tryYouTubeMusic(rawTitle, cleanTitle, artist, durationMs) },
+            SourceTask("YOUTUBE_CAPTIONS", "youtube-captions", false) { tryYouTubeCaptions(rawTitle, cleanTitle, artist, durationMs) },
+        ).filter { it.key in enabledSources }
+        if (tasks.isEmpty()) return null
         // Clean up any stale pending upgrade entries older than 20s
         val nowStart = System.currentTimeMillis()
         pendingUpgrades.entries.removeIf { (_, v) ->
@@ -916,6 +929,199 @@ internal object OnlineLyricFetcher {
             null
         }
     }
+
+    // 1c. YouTube Auto Captions Fallback (ANDROID InnerTube player + timedtext format=3 / xml / json3)
+    private fun tryYouTubeCaptions(rawTitle: String, cleanTitle: String, artist: String, durationMs: Long): FetchedPayload? {
+        return try {
+            val primaryArtist = primaryArtistName(artist)
+            val baseQuery = if (rawTitle.isNotBlank()) rawTitle else cleanTitle
+            val query = if (primaryArtist.isNotBlank() && !baseQuery.contains(primaryArtist, ignoreCase = true)) {
+                "$baseQuery $primaryArtist"
+            } else {
+                baseQuery
+            }
+            val webCtx = JSONObject().put(
+                "client",
+                JSONObject()
+                    .put("clientName", "WEB")
+                    .put("clientVersion", "2.20250101.00.00")
+                    .put("hl", "en")
+                    .put("gl", "US"),
+            )
+            val webHeaders = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/",
+            )
+            val searchPayload = JSONObject()
+                .put("context", webCtx)
+                .put("query", query)
+                .toString()
+            val searchBody = httpPostJson(
+                "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+                searchPayload,
+                webHeaders,
+            ) ?: return null
+
+            val videoId = pickBestYouTubeVideoId(searchBody, durationMs) ?: return null
+
+            val androidUa = "com.google.android.youtube/20.10.38 (Linux; U; Android 15) gzip"
+            val androidCtx = JSONObject().put(
+                "client",
+                JSONObject()
+                    .put("clientName", "ANDROID")
+                    .put("clientVersion", "20.10.38")
+                    .put("androidSdkVersion", 35)
+                    .put("hl", "en")
+                    .put("gl", "US"),
+            )
+            val playerPayload = JSONObject()
+                .put("context", androidCtx)
+                .put("videoId", videoId)
+                .toString()
+            val playerBody = httpPostJson(
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                playerPayload,
+                mapOf("User-Agent" to androidUa),
+            ) ?: return null
+
+            val tracks = JSONObject(playerBody)
+                .optJSONObject("captions")
+                ?.optJSONObject("playerCaptionsTracklistRenderer")
+                ?.optJSONArray("captionTracks")
+                ?: return null
+            if (tracks.length() == 0) return null
+
+            var chosenUrl: String? = null
+            for (i in 0 until tracks.length()) {
+                val t = tracks.optJSONObject(i) ?: continue
+                val url = t.optString("baseUrl").trim()
+                if (url.isEmpty()) continue
+                if (chosenUrl == null) chosenUrl = url
+                if (t.optString("kind") != "asr") {
+                    chosenUrl = url
+                    break
+                }
+            }
+            val baseUrl = chosenUrl ?: return null
+            val rawCaptions = httpGet(baseUrl) ?: return null
+            val lrc = parseYouTubeCaptionsToLrc(rawCaptions, durationMs) ?: return null
+            Log.i(TAG, "Fetched YouTube captions (vid=$videoId)")
+            FetchedPayload(
+                source = "youtube-captions",
+                payloadJson = buildLrcPayload(rawTitle, artist, lrc, durationMs),
+                isTrueWordSync = false,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "YouTube Captions failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun pickBestYouTubeVideoId(searchBody: String, targetDurationMs: Long): String? {
+        val pattern = Regex(""""videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"""")
+        val matches = pattern.findAll(searchBody).take(8).toList()
+        if (matches.isEmpty()) return null
+        if (targetDurationMs <= 0L) return matches.first().groupValues[1]
+
+        var bestId = matches.first().groupValues[1]
+        var bestDrift = Long.MAX_VALUE
+        for (m in matches) {
+            val vid = m.groupValues[1]
+            val sliceEnd = minOf(searchBody.length, m.range.last + 2500)
+            val slice = searchBody.substring(m.range.first, sliceEnd)
+            val lenMatch = Regex(""""lengthText":\{[^}]*"simpleText":"(\d+:\d+(?::\d+)?)"""").find(slice)
+            val durMs = lenMatch?.groupValues?.get(1)?.let { parseColonDurationMs(it) } ?: -1L
+            if (durMs > 0L) {
+                val drift = abs(durMs - targetDurationMs)
+                if (drift < bestDrift) {
+                    bestDrift = drift
+                    bestId = vid
+                }
+            }
+        }
+        return bestId
+    }
+
+    private fun parseColonDurationMs(text: String): Long {
+        val parts = text.split(':').mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> (parts[0] * 60L + parts[1]) * 1000L
+            3 -> (parts[0] * 3600L + parts[1] * 60L + parts[2]) * 1000L
+            else -> -1L
+        }
+    }
+
+    private fun parseYouTubeCaptionsToLrc(raw: String, durationMs: Long): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val parsedLines = ArrayList<Pair<Long, String>>()
+
+        if (trimmed.startsWith("{")) {
+            val events = JSONObject(trimmed).optJSONArray("events") ?: return null
+            for (i in 0 until events.length()) {
+                val ev = events.optJSONObject(i) ?: continue
+                val startMs = ev.optLong("tStartMs", -1L)
+                if (startMs < 0L) continue
+                val segs = ev.optJSONArray("segs") ?: continue
+                val sb = StringBuilder()
+                for (j in 0 until segs.length()) {
+                    sb.append(segs.optJSONObject(j)?.optString("utf8").orEmpty())
+                }
+                val line = cleanCaptionLine(sb.toString())
+                if (line.isNotEmpty()) parsedLines.add(startMs to line)
+            }
+        } else if (trimmed.contains("<p ")) {
+            val pRegex = Regex("""<p\b[^>]*\bt="(\d+)"[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+            val tagRegex = Regex("""<[^>]+>""")
+            for (m in pRegex.findAll(trimmed)) {
+                val startMs = m.groupValues[1].toLongOrNull() ?: continue
+                val inner = m.groupValues[2].replace(tagRegex, "")
+                val line = cleanCaptionLine(unescapeXmlEntities(inner))
+                if (line.isNotEmpty()) parsedLines.add(startMs to line)
+            }
+        } else {
+            val tRegex = Regex("""<text\b[^>]*\bstart="([\d.]+)"[^>]*>(.*?)</text>""", RegexOption.DOT_MATCHES_ALL)
+            val tagRegex = Regex("""<[^>]+>""")
+            for (m in tRegex.findAll(trimmed)) {
+                val startSec = m.groupValues[1].toDoubleOrNull() ?: continue
+                val startMs = (startSec * 1000.0).toLong()
+                val inner = m.groupValues[2].replace(tagRegex, "")
+                val line = cleanCaptionLine(unescapeXmlEntities(inner))
+                if (line.isNotEmpty()) parsedLines.add(startMs to line)
+            }
+        }
+
+        if (parsedLines.isEmpty()) return null
+        val filtered = if (durationMs > 0L) {
+            parsedLines.filter { it.first <= durationMs + 5_000L }
+        } else {
+            parsedLines
+        }
+        if (filtered.isEmpty()) return null
+
+        val sorted = filtered.sortedBy { it.first }
+        val lrcBuilder = StringBuilder()
+        for ((startMs, text) in sorted) {
+            lrcBuilder.append(formatLrcTime(startMs)).append(text).append('\n')
+        }
+        return lrcBuilder.toString()
+    }
+
+    private fun cleanCaptionLine(raw: String): String {
+        val collapsed = raw.replace('\n', ' ').replace('\r', ' ').replace(Regex("""\s+"""), " ").trim()
+        if (collapsed.isEmpty()) return ""
+        if (collapsed.all { it == '♪' || it == '♫' || it.isWhitespace() }) return ""
+        return collapsed
+    }
+
+    private fun unescapeXmlEntities(text: String): String = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
 
     private fun normalizeForMatch(s: String): String {
         val decomposed = java.text.Normalizer.normalize(s.lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)

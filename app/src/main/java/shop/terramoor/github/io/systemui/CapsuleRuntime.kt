@@ -200,8 +200,17 @@ internal class CapsuleRuntime(
 
     fun isLockscreenBridgeEnabled(): Boolean = settings.enabled && settings.lockscreenBridge
 
-    fun isKeepLockscreenOnInLyricsEnabled(): Boolean =
-        !ColorOsCompat.isColorOs16 && settings.enabled && settings.lockscreenBridge && settings.keepLockscreenOnInLyrics
+    private fun isCurrentSessionAllowedForLockscreen(): Boolean {
+        if (!settings.appWhitelistEnabled) return true
+        val owner = session?.controller?.packageName
+        return settings.allowsApp(owner)
+    }
+
+    fun isKeepLockscreenOnInLyricsEnabled(): Boolean {
+        ensureSettingsReceiver()
+        val keepOn = realtimeKeepLockscreenOn ?: settings.keepLockscreenOnInLyrics
+        return !ColorOsCompat.isColorOs16 && settings.enabled && settings.lockscreenBridge && keepOn
+    }
 
     fun isActivelyPlaying(): Boolean =
         session?.controller?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
@@ -475,7 +484,7 @@ internal class CapsuleRuntime(
         song: String?,
         artist: String?,
     ): Any? {
-        if (!isLockscreenBridgeEnabled()) return null
+        if (!isLockscreenBridgeEnabled() || !isCurrentSessionAllowedForLockscreen()) return null
         val title = song?.takeIf { it.isNotBlank() }
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
             ?: return null
@@ -493,6 +502,7 @@ internal class CapsuleRuntime(
                 putString(LyricBridgeProvider.EXTRA_TITLE, title)
                 putString(LyricBridgeProvider.EXTRA_ARTIST, resolvedArtist)
                 putLong(LyricBridgeProvider.EXTRA_DURATION_MS, durationMs)
+                putStringArrayList(LyricBridgeProvider.EXTRA_ENABLED_SOURCES, ArrayList(settings.enabledLyricSources))
                 putString(LyricBridgeProvider.EXTRA_SOURCE_MODE, sourceMode.name)
             }
             val reply = runCatching {
@@ -556,9 +566,13 @@ internal class CapsuleRuntime(
     @Volatile private var lastCos17Lrc: String? = null
 
     fun currentCleanLrcForCos17(): String? {
-        if (!isLockscreenBridgeEnabled()) return null
+        if (!isLockscreenBridgeEnabled() || !isCurrentSessionAllowedForLockscreen()) return null
         val offsetMs = session?.lyricOffsetMs ?: 0L
         val activeTimeline = session?.timeline
+        if (activeTimeline == null || activeTimeline.lines.isEmpty()) {
+            lastCos17Lrc = null
+            return "[00:00.00] "
+        }
         val doubleLine = if (settings.customOverlayTuning) settings.lockscreenDoubleLine else settings.doubleLine
         val secondRow = if (settings.customOverlayTuning) settings.lockscreenSecondRowContent else settings.secondRowContent
         if (activeTimeline != null && activeTimeline.lines.isNotEmpty() && doubleLine) {
@@ -622,14 +636,52 @@ internal class CapsuleRuntime(
     fun bridgeLyricInfo(metadata: MediaMetadata): String? {
         if (!ColorOsCompat.isColorOs16) return null
         if (readingNativeMetadata.get() == true) return null
-        if (!settings.enabled || !settings.lockscreenBridge) return null
+        if (!settings.enabled || !settings.lockscreenBridge || !isCurrentSessionAllowedForLockscreen()) return null
         val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.lowercase(java.util.Locale.ROOT)
             ?.takeIf { it.isNotEmpty() } ?: return null
         return bridgedPayloadsByTitle[title]
     }
 
+    @Volatile private var realtimeKeepLockscreenOn: Boolean? = null
+    @Volatile private var realtimeSecondRowNewline: Boolean? = null
+    @Volatile private var realtimeSecondRowScale: Int? = null
+    @Volatile private var settingsReceiverRegistered = false
+
+    private fun ensureSettingsReceiver() {
+        if (settingsReceiverRegistered) return
+        val ctx = resolveAppContext() ?: return
+        settingsReceiverRegistered = true
+        val filter = android.content.IntentFilter("shop.terramoor.github.io.ACTION_SETTINGS_UPDATED")
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                if (intent == null) return
+                if (intent.hasExtra("keep_on")) {
+                    realtimeKeepLockscreenOn = intent.getBooleanExtra("keep_on", settings.keepLockscreenOnInLyrics)
+                }
+                if (intent.hasExtra("newline")) {
+                    realtimeSecondRowNewline = intent.getBooleanExtra("newline", settings.lockscreenSecondRowNewline)
+                }
+                if (intent.hasExtra("scale")) {
+                    realtimeSecondRowScale = intent.getIntExtra("scale", settings.lockscreenSecondRowScale)
+                }
+            }
+        }
+        ctx.registerReceiver(receiver, filter, android.content.Context.RECEIVER_EXPORTED)
+    }
+
+    fun isLockscreenSecondRowNewline(): Boolean {
+        ensureSettingsReceiver()
+        return settings.lockscreenDoubleLine && (realtimeSecondRowNewline ?: settings.lockscreenSecondRowNewline)
+    }
+
+    fun lockscreenSecondRowScaleFactor(): Float {
+        ensureSettingsReceiver()
+        val scale = realtimeSecondRowScale ?: settings.lockscreenSecondRowScale
+        return (scale.coerceIn(50, 130) / 100f)
+    }
+
     fun cos17LockscreenGravity(): Int? {
-        if (!isLockscreenBridgeEnabled()) return null
+        if (!isLockscreenBridgeEnabled() || !isCurrentSessionAllowedForLockscreen()) return null
         val align = if (settings.customOverlayTuning) settings.lockscreenLyricAlignment else settings.lyricAlignment
         return when (align) {
             shop.terramoor.github.io.settings.LyricAlignment.LEFT -> android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
@@ -1943,6 +1995,7 @@ internal class CapsuleRuntime(
                     putString(LyricBridgeProvider.EXTRA_ARTIST, targetTrack.artist)
                     putLong(LyricBridgeProvider.EXTRA_DURATION_MS, trackDurationMs)
                     putString(LyricBridgeProvider.EXTRA_SOURCE_MODE, sourceMode.name)
+                    putStringArrayList(LyricBridgeProvider.EXTRA_ENABLED_SOURCES, ArrayList(settings.enabledLyricSources))
                     putBoolean(LyricBridgeProvider.EXTRA_INTERPOLATE_WORDS, settings.interpolateWordLyrics)
                     putBoolean(LyricBridgeProvider.EXTRA_AUTO_CLEAR_CACHE, settings.autoClearCache)
                     putBoolean(LyricBridgeProvider.EXTRA_FORCE_REFRESH, forceRefresh)

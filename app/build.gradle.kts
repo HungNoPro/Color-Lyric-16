@@ -13,8 +13,8 @@ android {
         applicationId = "com.hungnopro.coslrc16"
         minSdk = 34
         targetSdk = 37
-        versionCode = 17
-        versionName = "1.3.0"
+        versionCode = 18
+        versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

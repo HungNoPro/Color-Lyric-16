@@ -21,9 +21,10 @@ class LyricBridgeProvider : ContentProvider() {
                 val artist = input.getString(EXTRA_ARTIST)
                 val durationMs = input.getLong(EXTRA_DURATION_MS, 0L)
                 val sourceMode = input.getString(EXTRA_SOURCE_MODE) ?: "AUTO"
+                val enabledSources = input.getStringArrayList(EXTRA_ENABLED_SOURCES)?.toSet()
                 val interpolateWords = input.getBoolean(EXTRA_INTERPOLATE_WORDS, false)
                 val forceRefresh = input.getBoolean(EXTRA_FORCE_REFRESH, false)
-                val fetched = OnlineLyricFetcher.fetchLyrics(ctx, title, artist, durationMs, sourceMode, forceRefresh) ?: return Bundle()
+                val fetched = OnlineLyricFetcher.fetchLyrics(ctx, title, artist, durationMs, sourceMode, forceRefresh, enabledSources) ?: return Bundle()
                 val adjustedPayload = OnlineLyricFetcher.applyInterpolationMode(
                     fetched.payloadJson,
                     fetched.isTrueWordSync,
@@ -156,6 +157,7 @@ class LyricBridgeProvider : ContentProvider() {
         const val EXTRA_ARTIST = "artist"
         const val EXTRA_DURATION_MS = "duration_ms"
         const val EXTRA_SOURCE_MODE = "source_mode"
+        const val EXTRA_ENABLED_SOURCES = "enabled_sources"
         const val EXTRA_INTERPOLATE_WORDS = "interpolate_words"
         const val EXTRA_AUTO_CLEAR_CACHE = "auto_clear_cache"
         const val EXTRA_FORCE_REFRESH = "force_refresh"
